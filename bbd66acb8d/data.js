@@ -8,7 +8,7 @@ export async function loadPack() {
   const given = new URLSearchParams(location.hash.slice(1)).get('k');
   const key = given || localStorage.getItem('pack-key');
   if (!key) throw new NeedKey('this game opens from its full link');
-  const buf = await (await fetch('pack.bin')).arrayBuffer();
+  const buf = await (await fetch(new URL('pack.bin', import.meta.url))).arrayBuffer();
   let zipped;
   try {
     const k = await crypto.subtle.importKey('raw', b64(key), 'AES-GCM', false, ['decrypt']);

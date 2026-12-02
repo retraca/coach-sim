@@ -9,7 +9,7 @@ function pump() {
     if (!w) {
       if (made >= SIZE) return;
       made++;
-      w = new Worker('worker.js');
+      w = new Worker(new URL('worker.js', import.meta.url));
       w.onmessage = (e) => {
         const { res, rej } = waiting.get(e.data.id);
         waiting.delete(e.data.id);
