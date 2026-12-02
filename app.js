@@ -142,7 +142,7 @@ function drawRows() {
   let list = D.players.filter((p) => (!F.league || p.league === F.league) && (!F.club || p.club === F.club) && (!F.pos || p.pos[F.pos]) && (!q || p.key.includes(q)));
   const ai = D.attrs.indexOf(F.sort);
   const val = (p) => (F.sort === 'level' ? p.level : F.sort === 'young' ? 0.6 - (p.age ?? 40) / 100 : p.a[ai]);
-  list = list.map((p) => { const f = lab ? fitOf(p) : 1; return [p, f, val(p) * f]; }).sort((a, b) => b[2] - a[2]);
+  list = list.map((p) => { const f = lab ? fitOf(p) : 1; return [p, f, val(p) * T.suit(f)]; }).sort((a, b) => b[2] - a[2]);
   const n = list.length;
   $('#rows').replaceChildren(h('p.count', {}, n ? `${n.toLocaleString('en-US')} players${n > 150 ? ', first 150 shown' : ''}` : 'No player matches. Clear a filter.'), ...list.slice(0, 150).map(([p, f]) => {
     const inTeam = taken.has(p.id);
@@ -377,7 +377,7 @@ function feedView() {
   const r = S.report;
   return [S.mode.notice && h('p.notice', {}, S.mode.notice), ...rows, r && h('div.scout', {}, h('h3', {}, 'What the AI coach prepared'), r.notes.map((n) => h('p', {}, n)),
     r.tried.length > 0 && h('p', {}, `It plays ${m.ai.preset.toLowerCase()} in a ${m.ai.formation}.`),
-    r.tried.length > 0 && h('ul', {}, r.tried.map((x) => h('li', {}, `${x.name}: ${x.goals[0]}-${x.goals[1]} over ${x.n} trial match${x.n === 1 ? '' : 'es'}`))))];
+    r.tried.length > 0 && h('ul', {}, r.tried.map((x) => h('li', {}, `${x.name}: goals ${x.goals[0]}-${x.goals[1]}, on target ${x.onTarget[0]}-${x.onTarget[1]}, over ${x.n} trial match${x.n === 1 ? '' : 'es'}`))))];
 }
 function statsView(tick) {
   const m = S.match, s = m.statsAt(tick), poss = s[0][13] + s[1][13];

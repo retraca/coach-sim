@@ -21,6 +21,8 @@ export function fit(D, label, p) {
   }
   return sum;
 }
+/** A natural position counts in full, anything less falls off fast. */
+export const suit = (f) => Math.min(1, f / 0.85) ** 2;
 export const labels = (D, f) => D.formations[f].map((s) => s[0]);
 
 // ---- style ----
@@ -97,7 +99,7 @@ export function place(D, formation, ids) {
   return slots;
 }
 
-/** Fill empty slots from a pool: the best level for the slot, level counted through fit. */
+/** Fill empty slots from a pool: the best level for the slot, less for a man out of position. */
 export function fillSlots(D, team, pool) {
   const taken = new Set([...Object.values(team.slots), ...team.bench]);
   for (const l of labels(D, team.formation)) {
@@ -105,7 +107,7 @@ export function fillSlots(D, team, pool) {
     let best = null, bs = -1;
     for (const p of pool) {
       if (taken.has(p.id)) continue;
-      const s = p.level * fit(D, l, p) ** 2;
+      const s = p.level * suit(fit(D, l, p));
       if (s > bs) { bs = s; best = p; }
     }
     if (best) { team.slots[l] = best.id; taken.add(best.id); }
@@ -122,7 +124,7 @@ export function fillBench(D, team, pool) {
     for (const p of pool) {
       if (taken.has(p.id)) continue;
       const f = l[0] === 'R' ? Math.max(fit(D, l, p), fit(D, `L${l.slice(1)}`, p)) : fit(D, l, p);
-      const s = p.level * f ** 2;
+      const s = p.level * suit(f);
       if (s > bs) { bs = s; best = p; }
     }
     if (best) { team.bench[k] = best.id; taken.add(best.id); }

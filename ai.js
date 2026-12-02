@@ -118,7 +118,7 @@ export async function prepare(D, ai, you, venue, play, { budget = 9000, seeds = 
   const tried = plans.map((name) => {
     const t = structuredClone(ai);
     setPlan(D, t, name);
-    return { name, team: t, n: 0, sum: 0, goals: [0, 0] };
+    return { name, team: t, n: 0, sum: 0, goals: [0, 0], onTarget: [0, 0] };
   });
   const end = performance.now() + budget;
   let done = 0;
@@ -133,6 +133,8 @@ export async function prepare(D, ai, you, venue, play, { budget = 9000, seeds = 
       c.sum += 0.5 * (m[0] - o[0]) + 0.5 * 0.3 * (m[2] - o[2]);
       c.goals[0] += m[0];
       c.goals[1] += o[0];
+      c.onTarget[0] += m[2];
+      c.onTarget[1] += o[2];
       onStep(++done, seeds * tried.length);
     });
   }
