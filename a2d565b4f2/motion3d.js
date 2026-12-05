@@ -1,0 +1,808 @@
+// The 3D match's motion: the tape's men and ball turned into poses each frame. Plain math with no three.js, so
+// node can check it (apps/web/check3d.mjs): a planted foot stays put, the ball lands on the grass between frames
+// and meets the kicker's foot. Tape space: meters, x 0-105 along the pitch, y 0-68 across, z up.
+import { STRIDE } from './pitch.js';
+
+const G = 9.81, EPS = 0.005;
+const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+const lerp = (a, b, t) => a + (b - a) * t;
+const ease = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+const frac = (x) => x - Math.floor(x);
+const wrap = (a) => a - 2 * Math.PI * Math.round(a / (2 * Math.PI));
+const table = (T, x) => {
+  if (x <= T[0][0]) return T[0][1];
+  for (let k = 1; k < T.length; k++) if (x <= T[k][0]) return T[k - 1][1] + ((T[k][1] - T[k - 1][1]) * (x - T[k - 1][0])) / (T[k][0] - T[k - 1][0]);
+  return T[T.length - 1][1];
+};
+// 0 outside [a, d], easing up over [a, b], 1 over [b, c], easing down over [c, d]
+const env = (t, a, b, c, d) => (t <= a || t >= d ? 0 : t < b ? ease((t - a) / (b - a)) : t <= c ? 1 : 1 - ease((t - c) / (d - c)));
+const add = (a, b, s = 1) => [a[0] + b[0] * s, a[1] + b[1] * s, a[2] + b[2] * s];
+const sub = (a, b) => [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+const mul = (a, s) => [a[0] * s, a[1] * s, a[2] * s];
+const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+const cross = (a, b) => [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]];
+const len = (a) => Math.hypot(a[0], a[1], a[2]);
+const norm = (a) => { const l = len(a) || 1; return [a[0] / l, a[1] / l, a[2] / l]; };
+const mix = (a, b, t) => [lerp(a[0], b[0], t), lerp(a[1], b[1], t), lerp(a[2], b[2], t)];
+/** v turned about the unit axis k by angle a (right hand). */
+const rot = (v, k, a) => { const c = Math.cos(a), s = Math.sin(a), d = dot(k, v) * (1 - c), x = cross(k, v); return [v[0] * c + x[0] * s + k[0] * d, v[1] * c + x[1] * s + k[1] * d, v[2] * c + x[2] * s + k[2] * d]; };
+const UP = [0, 0, 1];
+
+// Steps per second for a 1.81 m man by speed (m/s): walking 1.7-2.1, jogging 2.6, running 3, sprinting 4. Other
+// men keep the same Froude number (speed over the root of leg length), so a taller man strides longer and slower.
+const CAD = [[0, 1.6], [1, 1.75], [1.5, 1.95], [2, 2.15], [2.5, 2.45], [3, 2.6], [4, 2.75], [5, 2.85], [6, 3.0], [7, 3.3], [8, 3.65], [9, 3.95], [11, 4.4]];
+// The share of a stride each foot is down: over half is a walk (both down for a moment), under half a run.
+// Men break into a jog near 2 m/s.
+const DUTY = [[0, 0.64], [1, 0.62], [1.8, 0.58], [2.2, 0.4], [3, 0.34], [5, 0.28], [7, 0.23], [9, 0.2]];
+// A foot lands ahead of the hips and leaves behind them, and the body passes over it a little before the middle
+// of its time down; it lands no further ahead than a straight leg reaches with the hips about 7% down (1.81 m man).
+const AIM = 0.44, REACH = 0.4, SPAN = 0.95;
+const OFF = [0, 0.5]; // left foot, right foot: half a stride apart
+export const PARTS = 13; // pelvis, chest, head, upper arm L R, forearm L R, thigh L R, shin L R, foot L R
+
+/** A man's measures from his height (cm) and strength (0-1); a weight in kg, when known, sets the build instead. */
+export function bodyOf(cm, strength = 0.55, kg) {
+  const H = clamp((cm || 181) / 100, 1.55, 2.08), k = H / 1.81;
+  const build = kg ? clamp(Math.sqrt(kg / (H * H) / 23.5), 0.86, 1.2) : clamp(0.9 + (0.2 * (strength - 0.34)) / 0.43, 0.88, 1.12);
+  const foot = 0.152 * H;
+  return { H, k, build, sc: Math.sqrt(k), ankleH: 0.039 * H, thigh: 0.245 * H, shin: 0.246 * H, leg: 0.491 * H, hipH: 0.53 * H, hipW: 0.05 * H,
+    spine: 0.258 * H, waist: 0.06 * H, shoulderW: 0.105 * H * build, neck: 0.085 * H, upper: 0.186 * H, fore: 0.146 * H, foot, heel: 0.25 * foot, ballF: 0.5 * foot };
+}
+
+/** The recorded match: men by Catmull-Rom through the frames, the ball by a fit of each flight. */
+export class Tape {
+  constructor(meta, frames) {
+    Object.assign(this, { meta, F: frames, n: frames.length / STRIDE, dt: meta.frame_every / meta.hz, hz: meta.hz });
+    this.fitBall();
+  }
+  /** Man i at time t (s): position, velocity and facing (radians). A move faster than any man runs is a restart:
+   * it snaps at the middle, like the 2D view. */
+  man(i, t, o = {}) {
+    const { F, n } = this, f = clamp(t / this.dt, 0, n - 1.0001), a = Math.floor(f), s = f - a, k = i * 3;
+    const at = (j) => (j < 0 ? 0 : j >= n ? n - 1 : j) * STRIDE + k;
+    const p0 = at(a - 1), p1 = at(a), p2 = at(a + 1), p3 = at(a + 2);
+    const jump = (p, q) => Math.hypot(F[p] - F[q], F[p + 1] - F[q + 1]) > 1500 * this.dt; // no man runs 15 m/s
+    const f1 = (F[p1 + 2] * Math.PI) / 180, f2 = (F[p2 + 2] * Math.PI) / 180;
+    if (jump(p1, p2)) {
+      const p = s < 0.5 ? p1 : p2;
+      o.x = F[p] / 100; o.y = F[p + 1] / 100; o.vx = 0; o.vy = 0; o.f = s < 0.5 ? f1 : f2;
+      return o;
+    }
+    const q0 = jump(p0, p1) ? p1 : p0, q3 = jump(p2, p3) ? p2 : p3, s2 = s * s, s3 = s2 * s, dt = this.dt;
+    for (const [c, key, vkey] of [[0, 'x', 'vx'], [1, 'y', 'vy']]) {
+      const P0 = F[q0 + c] / 100, P1 = F[p1 + c] / 100, P2 = F[p2 + c] / 100, P3 = F[q3 + c] / 100;
+      const b = -P0 + P2, cc = 2 * P0 - 5 * P1 + 4 * P2 - P3, d = -P0 + 3 * P1 - 3 * P2 + P3;
+      o[key] = 0.5 * (2 * P1 + b * s + cc * s2 + d * s3);
+      o[vkey] = (0.5 * (b + 2 * cc * s + 3 * d * s2)) / dt;
+    }
+    o.f = f1 + wrap(f2 - f1) * s;
+    return o;
+  }
+  /** Knots for the ball: every frame, every touch between frames (from the events) and every bounce between frames.
+   * x and y run as Hermite curves through them; z runs as a falling parabola from knot to knot, so a lofted pass keeps
+   * its arc and a bounce touches the grass even when it falls between two frames. */
+  fitBall() {
+    const { F, n, dt, meta } = this, fe = meta.frame_every;
+    const P = (k, c) => F[k * STRIDE + 66 + c] / 100;
+    const kinds = new Set(['kickoff', 'pass', 'pass complete', 'interception', 'tackle won', 'shot', 'save', 'block', 'restart taken', 'clearance', 'cross', 'header', 'loose ball won', 'bad touch', 'deflection'].map((k) => meta.kinds.indexOf(k)).filter((k) => k >= 0));
+    const soft = new Set(['pass complete', 'interception', 'tackle won', 'loose ball won', 'bad touch'].map((k) => meta.kinds.indexOf(k)));
+    const brk = new Float64Array(n).fill(-1), kink = new Uint8Array(n), ctl = new Uint8Array(n);
+    for (const e of meta.events) {
+      if (!kinds.has(e[1])) continue;
+      const a = Math.floor(e[0] / fe), tau = (e[0] - a * fe) / meta.hz;
+      if (a >= n - 1) continue;
+      if (tau < 0.004) kink[a] = 1;
+      else if (brk[a] < 0) { brk[a] = tau; ctl[a] = soft.has(e[1]) ? 1 : 0; }
+    }
+    // shots top out near 40 m/s; a faster move is the ball put down for a restart
+    const jumpAt = (k) => k < 0 || k >= n - 1 || Math.hypot(P(k + 1, 0) - P(k, 0), P(k + 1, 1) - P(k, 1)) > 44 * dt;
+    // velocities at each frame, from the side with no touch in it
+    const vin = new Float64Array(2 * n), vout = new Float64Array(2 * n);
+    for (let k = 0; k < n; k++) {
+      for (let c = 0; c < 2; c++) {
+        const back = k > 0 && !jumpAt(k - 1) ? (P(k, c) - P(k - 1, c)) / dt : null, fwd = !jumpAt(k) ? (P(k + 1, c) - P(k, c)) / dt : null;
+        const before = k > 0 && brk[k - 1] >= 0, after = brk[k] >= 0;
+        let vi, vo;
+        if (kink[k]) { vi = back ?? fwd ?? 0; vo = fwd ?? back ?? 0; }
+        else if (before && !after) vi = vo = fwd ?? back ?? 0;
+        else if (after && !before) vi = vo = back ?? fwd ?? 0;
+        else vi = vo = back !== null && fwd !== null ? (back + fwd) / 2 : back ?? fwd ?? 0;
+        vin[2 * k + c] = vi; vout[2 * k + c] = vo;
+      }
+    }
+    // knots in time order: frames and touches (a touch sits where the ball's way in and way out meet)
+    const T = [], X = [], Y = [], Z = [], VI = [], VO = [], J = [], B = [];
+    const push = (t, x, y, z, vix, viy, vox, voy, jump, isBreak) => { T.push(t); X.push(x); Y.push(y); Z.push(z); VI.push(vix, viy); VO.push(vox, voy); J.push(jump); B.push(isBreak); };
+    for (let k = 0; k < n; k++) {
+      const jump = jumpAt(k) && k < n - 1;
+      push(k * dt, P(k, 0), P(k, 1), P(k, 2), vin[2 * k], vin[2 * k + 1], vout[2 * k], vout[2 * k + 1], jump ? 1 : 0, kink[k]);
+      if (k < n - 1 && !jump && brk[k] >= 0) {
+        const tau = brk[k], r = dt - tau, q = [];
+        for (let c = 0; c < 2; c++) q.push(0.5 * (P(k, c) + vout[2 * k + c] * tau + P(k + 1, c) - vin[2 * k + 2 + c] * r));
+        push(k * dt + tau, q[0], q[1], NaN, vout[2 * k], vout[2 * k + 1], vin[2 * k + 2], vin[2 * k + 3], 0, ctl[k] ? 2 : 1);
+      }
+    }
+    // z: a touch is as high as the ball came in; a bounce goes in where the falling ball would pass under the grass
+    const out = { T: [], X: [], Y: [], Z: [], VI: [], VO: [], J: [], B: [] };
+    const put = (t, x, y, z, vix, viy, vox, voy, j, b) => { out.T.push(t); out.X.push(x); out.Y.push(y); out.Z.push(z); out.VI.push(vix, viy); out.VO.push(vox, voy); out.J.push(j); out.B.push(b); };
+    let vz = null; // vertical speed arriving at the knot, when known
+    for (let j = 0; j < T.length; j++) {
+      if (Number.isNaN(Z[j])) {
+        const m = out.T.length - 1, t0 = out.T[m], z0 = out.Z[m], h = T[j] - t0;
+        Z[j] = vz === null || (z0 <= EPS && vz <= 0) ? z0 : Math.max(0, z0 + vz * h - (G / 2) * h * h);
+        // a ball brought down from the air sits at his feet in the next frame: let it fall from the frame before,
+        // not drop a meter in a few hundredths of a second
+        if (B[j] === 2 && Z[j] > 0.5 && Z[j + 1] < 0.15) continue;
+      }
+      put(T[j], X[j], Y[j], Z[j], VI[2 * j], VI[2 * j + 1], VO[2 * j], VO[2 * j + 1], J[j], B[j]);
+      if (j === T.length - 1) break;
+      const t0 = T[j], t1 = T[j + 1], z0 = Z[j];
+      if (J[j]) { vz = null; continue; }
+      // the vertical speed at this knot, from the piece that ended here
+      const m = out.T.length - 1;
+      if (B[j]) vz = null;
+      else if (m > 0 && !out.J[m - 1]) { const tp = out.T[m - 1], zp = out.Z[m - 1], hp = t0 - tp; vz = zp <= EPS && z0 <= EPS ? 0 : (z0 - zp) / hp - (G / 2) * hp; }
+      else vz = null;
+      if (vz !== null && z0 > EPS) {
+        const tg = t0 + (vz + Math.sqrt(vz * vz + 2 * G * z0)) / G;
+        if (tg < t1 - 0.003 && !Number.isNaN(Z[j + 1])) {
+          const h = t1 - t0, s = (tg - t0) / h, x = herm(X[j], VO[2 * j], X[j + 1], VI[2 * j + 2], h, s), y = herm(Y[j], VO[2 * j + 1], Y[j + 1], VI[2 * j + 3], h, s);
+          put(tg, x[0], y[0], 0, x[1], y[1], x[1], y[1], 0, 0);
+        }
+      }
+      // the speed arriving at the next knot follows from the last piece; worked out at the top of the next turn
+      if (Number.isNaN(Z[j + 1])) {
+        const m2 = out.T.length - 1, tA = out.T[m2], zA = out.Z[m2];
+        if (m2 > 0 && !out.J[m2 - 1] && !out.B[m2]) { const tp = out.T[m2 - 1], zp = out.Z[m2 - 1], hp = tA - tp; vz = zp <= EPS && zA <= EPS ? 0 : (zA - zp) / hp - (G / 2) * hp; }
+        else vz = out.B[m2] ? null : vz;
+      }
+    }
+    this.k = { T: Float64Array.from(out.T), X: Float64Array.from(out.X), Y: Float64Array.from(out.Y), Z: Float64Array.from(out.Z), VI: Float64Array.from(out.VI), VO: Float64Array.from(out.VO), J: Uint8Array.from(out.J), B: Uint8Array.from(out.B) };
+  }
+  /** The ball at time t (s): position and velocity. */
+  ball(t, o = {}) {
+    const { T, X, Y, Z, VI, VO, J } = this.k, last = T.length - 1;
+    t = clamp(t, 0, T[last]);
+    let lo = 0, hi = last;
+    while (hi - lo > 1) { const mid = (lo + hi) >> 1; if (T[mid] <= t) lo = mid; else hi = mid; }
+    const j = lo, h = T[j + 1] - T[j] || 1e-6, s = clamp((t - T[j]) / h, 0, 1);
+    o.jump = !!J[j];
+    if (J[j]) {
+      const q = s < 0.5 ? j : j + 1;
+      o.x = X[q]; o.y = Y[q]; o.z = Z[q]; o.vx = o.vy = o.vz = 0;
+      return o;
+    }
+    const x = herm(X[j], VO[2 * j], X[j + 1], VI[2 * j + 2], h, s), y = herm(Y[j], VO[2 * j + 1], Y[j + 1], VI[2 * j + 3], h, s);
+    o.x = x[0]; o.vx = x[1]; o.y = y[0]; o.vy = y[1];
+    const z0 = Z[j], z1 = Z[j + 1], u = t - T[j];
+    if (z0 <= EPS && z1 <= EPS) { o.z = 0; o.vz = 0; }
+    else { o.z = Math.max(0, z0 + ((z1 - z0) * u) / h + (G / 2) * u * (h - u)); o.vz = (z1 - z0) / h + (G / 2) * (h - 2 * u); }
+    return o;
+  }
+}
+/** Cubic Hermite from p0 (speed v0) to p1 (speed v1) over h seconds, at s in 0-1: [position, speed]. */
+function herm(p0, v0, p1, v1, h, s) {
+  const s2 = s * s, s3 = s2 * s;
+  return [(2 * s3 - 3 * s2 + 1) * p0 + (s3 - 2 * s2 + s) * h * v0 + (-2 * s3 + 3 * s2) * p1 + (s3 - s2) * h * v1,
+    ((6 * s2 - 6 * s) * p0) / h + (3 * s2 - 4 * s + 1) * v0 + ((-6 * s2 + 6 * s) * p1) / h + (3 * s2 - 2 * s) * v1];
+}
+/** Through keyframes [t, x, y, z, pitch], Catmull-Rom with still ends. */
+function keyed(K, t) {
+  if (t <= K[0][0]) return K[0].slice(1);
+  if (t >= K[K.length - 1][0]) return K[K.length - 1].slice(1);
+  let j = 0;
+  while (K[j + 1][0] < t) j++;
+  const A = K[j], B = K[j + 1], h = B[0] - A[0], s = (t - A[0]) / h;
+  const tan = (q, c) => (q <= 0 || q >= K.length - 1 ? 0 : (K[q + 1][c] - K[q - 1][c]) / (K[q + 1][0] - K[q - 1][0]));
+  const o = [];
+  for (let c = 1; c < 5; c++) o.push(herm(A[c], tan(j, c), B[c], tan(j + 1, c), h, s)[0]);
+  return o;
+}
+/** Two-bone reach from root r to target t (lengths a, b), bending toward pole: [joint, end]. */
+function reach(r, t, a, b, pole) {
+  let d = sub(t, r), l = len(d);
+  const dir = l > 1e-6 ? mul(d, 1 / l) : [0, 0, -1];
+  l = clamp(l, Math.abs(a - b) + 1e-3, a + b - 1e-3);
+  const ca = clamp((a * a + l * l - b * b) / (2 * a * l), -1, 1), sa = Math.sqrt(1 - ca * ca);
+  let p = sub(pole, mul(dir, dot(pole, dir)));
+  if (len(p) < 1e-4) p = Math.abs(dir[2]) < 0.9 ? cross(dir, UP) : [1, 0, 0];
+  p = norm(p);
+  return [add(add(r, dir, a * ca), p, a * sa), add(r, dir, l)];
+}
+/** Where the ankle sits for a foot whose flat spot is g, turned to yaw, toes up by pitch, lifted h off the grass;
+ * a raised toe rolls on the heel and a raised heel on the ball of the foot. */
+function ankle(b, g, yaw, p, h) {
+  const fx = Math.cos(yaw), fy = Math.sin(yaw), cp = Math.cos(p), sp = Math.sin(p);
+  const fwd = [fx * cp, fy * cp, sp], up = [-fx * sp, -fy * sp, cp];
+  let o;
+  if (h > 0) o = add([g[0], g[1], h], up, b.ankleH);
+  else if (p >= 0) o = add(add([g[0] - fx * b.heel, g[1] - fy * b.heel, 0], fwd, b.heel), up, b.ankleH);
+  else o = add(add([g[0] + fx * b.ballF, g[1] + fy * b.ballF, 0], fwd, -b.ballF), up, b.ankleH);
+  return { o, fwd, up };
+}
+
+const KICKS = ['kickoff', 'pass', 'shot', 'clearance', 'cross', 'restart taken'];
+const TOUCHES = ['pass complete', 'interception', 'loose ball won', 'bad touch', 'deflection', 'block'];
+const STOPS = ['out: throw-in', 'out: goal kick', 'out: corner', 'foul', 'offside', 'goal', 'own goal', 'half-time'];
+const RANK = { kick: 3, head: 3, slide: 3, dive: 3, fall: 4, touch: 1 };
+
+/** Every man's pose and the ball, frame by frame, from one tape. men: per line-up place, { cm, strength, kg, foot }. */
+export class Motion {
+  constructor(meta, frames, men) {
+    this.tape = new Tape(meta, frames);
+    this.st = Array.from({ length: 22 }, (_, i) => ({ i, init: false, feet: [{}, {}] }));
+    this.parts = new Float32Array(22 * PARTS * 12);
+    this.chest = new Float32Array(22 * 3);
+    this.ballAt = { x: 52.5, y: 34, z: 0, vx: 0, vy: 0, vz: 0 };
+    this.t = null;
+    this.forced = 0; // feet the hips could not reach, lifted early (check3d counts them)
+    this.log = null; // check3d: every foot landing
+    this.setMen(men);
+    this.plan();
+  }
+  /** New men in some places (substitutes): new measures, steps start again. */
+  setMen(men) {
+    const feet = this.men && men.some((m, i) => m?.foot !== this.men[i]?.foot);
+    this.men = men;
+    for (const s of this.st) {
+      const m = men[s.i] || {}, key = `${m.cm}|${m.strength}|${m.kg}`;
+      if (s.key !== key) { s.key = key; s.b = bodyOf(m.cm, m.strength, m.kg); s.init = false; }
+    }
+    // a substitute who prefers the other foot kicks with it: plan the one-shots again from where the clock is
+    if (feet && this.legs) {
+      this.plan();
+      const t = this.t ?? -1;
+      for (const s of this.st) {
+        const L = this.legs[s.i], U = this.arms[s.i];
+        s.li = 0; while (s.li < L.length && L[s.li].b <= t) s.li++;
+        s.ui = 0; while (s.ui < U.length && U[s.ui].b <= t) s.ui++;
+      }
+    }
+  }
+  /** One-shots from the events: kicks meet the ball on the event's tick, headers, tackles, saves, throw-ins, falls. */
+  plan() {
+    const T = this.tape, meta = T.meta, K = (n) => meta.kinds.indexOf(n), set = (l) => new Set(l.map(K).filter((k) => k >= 0));
+    const kick = set(KICKS), touch = set(TOUCHES), tackle = set(['tackle won', 'tackle lost']), stops = set(STOPS);
+    const kHead = K('header'), kSave = K('save'), kGoal = K('goal'), kFoul = K('foul'), kThrow = K('out: throw-in'), kRestart = K('restart taken'), kShot = K('shot'), kClear = K('clearance'), kCross = K('cross'), kKickoff = K('kickoff');
+    const legs = Array.from({ length: 22 }, () => []), arms = Array.from({ length: 22 }, () => []);
+    // throw-ins first: the pass logged with one is thrown, not kicked
+    const thrown = Array.from({ length: 22 }, () => []);
+    let stop = -1;
+    for (const e of meta.events) {
+      if (stops.has(e[1])) stop = e[1];
+      if (e[1] !== kRestart) continue;
+      if (stop === kThrow && e[2] >= 0 && e[2] < 22) thrown[e[2]].push(e[0] / T.hz);
+      stop = -1;
+    }
+    const q = {}, m = {}, q2 = {};
+    for (const e of meta.events) {
+      const [tick, kind, i, , , , other] = e, t0 = tick / T.hz;
+      if (i < 0 || i > 21) continue;
+      T.ball(t0, q); T.man(i, t0, m);
+      const far = Math.hypot(q.x - m.x, q.y - m.y), throwing = thrown[i].some((x) => Math.abs(x - t0) < 0.35);
+      if (kind === kRestart && throwing) { arms[i].push({ k: 'throw', a: t0 - 1.0, t0, b: t0 + 0.45 }); continue; }
+      if (kick.has(kind) || touch.has(kind) || kind === kHead) {
+        if (far > 2.2 || throwing) continue;
+        if (q.z > 1.15 || kind === kHead) { legs[i].push(this.head(i, t0, q, m)); continue; }
+        if (q.z > 0.75) continue; // chest and thigh control: not drawn yet
+        T.ball(t0 + 0.06, q2);
+        const speed = Math.hypot(q2.vx, q2.vy);
+        const pow = touch.has(kind) ? 0.25 : kind === kShot || kind === kClear ? 1 : kind === kCross ? 0.9 : kind === kKickoff ? 0.4 : clamp((speed - 8) / 14, 0.35, 1);
+        legs[i].push(this.kick(i, t0, q, m, q2, pow, touch.has(kind) ? 'touch' : 'kick'));
+      } else if (tackle.has(kind) || kind === kFoul) {
+        if (kind === kFoul && other >= 0 && other < 22) legs[other].push({ k: 'fall', a: t0, t0, b: t0 + 2.6, yaw: null });
+        const tgt = far < 1.6 ? q : (other >= 0 && other < 22 ? T.man(other, t0, {}) : q);
+        const v = Math.hypot(m.vx, m.vy);
+        if (v > 2.8) legs[i].push({ k: 'slide', a: t0 - 0.3, t0, b: t0 + 1.5, q: [tgt.x, tgt.y, 0], yaw: null });
+        else legs[i].push(this.kick(i, t0, { x: tgt.x, y: tgt.y, z: 0 }, m, { vx: tgt.x - m.x, vy: tgt.y - m.y }, 0.2, 'touch'));
+      } else if (kind === kSave) {
+        // a catch the keeper keeps: the ball stays at his feet in the tape until he plays it
+        T.ball(t0 + 0.5, q2); const m2 = T.man(i, t0 + 0.5, {});
+        const kept = Math.hypot(q2.x - m2.x, q2.y - m2.y) < 1.1 && q2.z < 0.1;
+        const fx = Math.cos(m.f), fy = Math.sin(m.f), lat = -(q.x - m.x) * fy + (q.y - m.y) * fx;
+        if (Math.abs(lat) > 0.75 && !kept) legs[i].push({ k: 'dive', a: t0 - 0.35, t0, b: t0 + 1.8, q: [q.x, q.y, q.z], side: Math.sign(lat), lat: Math.abs(lat), yaw: m.f });
+        else arms[i].push({ k: 'catch', a: t0 - 0.3, t0, b: t0 + 0.35, q: [q.x, q.y, q.z], low: q.z < 0.5 });
+        if (kept) {
+          // he holds it until his next touch, or until the ball leaves him
+          const next = meta.events.find((x) => x[0] > tick && x[2] === i);
+          let end = next ? next[0] / T.hz : t0 + 6;
+          for (let t = t0 + 0.5; t < end; t += 0.1) { T.ball(t, q2); T.man(i, t, m2); if (Math.hypot(q2.x - m2.x, q2.y - m2.y) > 1.3 || q2.z > 0.2) { end = t; break; } }
+          if (next && kick.has(next[1])) end -= 0.3; // a drop kick: let go just before the foot comes through
+          if (end > t0 + 0.6) arms[i].push({ k: 'hold', a: t0 + 0.1, t0, b: end });
+        }
+      } else if (kind === kGoal) arms[i].push({ k: 'celebrate', a: t0 + 0.3, t0, b: t0 + 4.5 });
+    }
+    // overlapping windows: the later one cuts the earlier short, or one is dropped if a contact would be lost
+    const tidy = (L) => {
+      L.sort((a, b) => a.a - b.a);
+      const kept = [];
+      for (const A of L) {
+        let P = kept[kept.length - 1];
+        while (P && P.b > A.a) {
+          if (P.t0 + 0.1 <= A.a && P.k !== 'fall') { P.b = A.a; break; }
+          if ((RANK[A.k] || 0) > (RANK[P.k] || 0)) { kept.pop(); P = kept[kept.length - 1]; } else { P = null; A.drop = true; }
+        }
+        if (!A.drop) kept.push(A);
+      }
+      return kept;
+    };
+    this.legs = legs.map(tidy);
+    this.arms = arms.map((L) => L.sort((a, b) => a.a - b.a));
+    // the goal's ball rests in the net for a moment instead of jumping to the center
+    this.nets = meta.events.filter((e) => e[1] === kGoal || e[1] === K('own goal')).map((e) => e[0] / T.hz);
+  }
+  kick(i, t0, q, m, q2, pow, k) {
+    const ux0 = q2.vx, uy0 = q2.vy, ul = Math.hypot(ux0, uy0) || 1;
+    // swing along the ball's new way, unless that is behind him: then along his facing
+    let ux = ux0 / ul, uy = uy0 / ul;
+    const fx = Math.cos(m.f), fy = Math.sin(m.f);
+    if (ux * fx + uy * fy < -0.2) { ux = fx; uy = fy; } else { const sx = ux + fx * 0.6, sy = uy + fy * 0.6, sl = Math.hypot(sx, sy); ux = sx / sl; uy = sy / sl; }
+    const lat = -(q.x - m.x) * fy + (q.y - m.y) * fx; // the ball's side of him, + left
+    const pref = this.men[i]?.foot;
+    const f = pref === 'left' ? 0 : pref === 'right' ? 1 : pref === 'both' ? (lat > 0 ? 0 : 1) : 1;
+    const pre = k === 'touch' ? 0.2 : 0.3 + 0.06 * pow, post = k === 'touch' ? 0.22 : 0.3 + 0.12 * pow;
+    return { k, a: t0 - pre, t0, b: t0 + post, q: [q.x, q.y, q.z], u: [ux, uy], f, pow, yaw: null };
+  }
+  head(i, t0, q, m) {
+    const b = this.st[i].b, top = b.hipH + b.waist + b.spine + b.neck; // head center standing
+    // the leaning nod carries the head about 5 cm under its standing height; past a 0.72 m jump the ball is just out
+    // of reach and grazes the top of his head
+    const zc = q.z + 0.11, J = clamp(zc + 0.05 - top, 0, 0.72), Tu = Math.sqrt((2 * Math.max(J, 0.02)) / G);
+    const e = zc - (top + J - 0.05), R = 0.1 + 0.11 * b.k, back = Math.sqrt(Math.max(R * R - e * e, 0.0025)); // forehead to ball
+    return { k: 'head', a: t0 - Tu - 0.18, t0, b: t0 + Tu + 0.2, q: [q.x, q.y, q.z], J, Tu, back, yaw: null };
+  }
+
+  /** Move everything to time t (s); dt is the game time since the last call. */
+  update(t, dt) {
+    const fast = dt > 0.125 || dt < -1e-6 || this.t === null;
+    for (const s of this.st) this.stepMan(s, t, dt, fast);
+    this.stepBall(t);
+    this.t = t;
+  }
+  reset(s, t, m) {
+    s.init = true; s.x = m.x; s.y = m.y; s.v = Math.hypot(m.vx, m.vy); s.yaw = m.f; s.yawRate = 0; s.accF = 0; s.vF = 0;
+    s.phi = 0.55; s.frozen = false; s.act = null; s.up = null; s.headYaw = 0;
+    const L = this.legs[s.i];
+    s.li = 0; while (s.li < L.length && L[s.li].b <= t) s.li++;
+    s.ui = 0; const U = this.arms[s.i]; while (s.ui < U.length && U[s.ui].b <= t) s.ui++;
+    for (let f = 0; f < 2; f++) {
+      const ft = s.feet[f], side = f ? -1 : 1, w = 0.11 * s.b.k;
+      Object.assign(ft, { st: 0, g: [m.x - Math.sin(m.f) * side * w, m.y + Math.cos(m.f) * side * w, 0], yaw: m.f, pitch: 0, h: 0, own: false });
+    }
+  }
+  /** Where a foot lifting now should land: under the hips a little before the middle of its next time on the
+   * ground, and never further from the hips at touchdown than the leg reaches. */
+  plant(s, f, tLand, cyc, D, o = {}) {
+    const run = s.run || 0, at = tLand + ((AIM - 0.04 * run) * D) / Math.max(cyc, 0.3);
+    const m = this.tape.man(s.i, at, this.tmpP || (this.tmpP = {})), m0 = this.tape.man(s.i, tLand, this.tmpQ || (this.tmpQ = {}));
+    const side = f ? -1 : 1, w = lerp(0.11, 0.06, clamp(Math.hypot(m.vx, m.vy) / 1.8, 0, 1)) * s.b.k;
+    let dx = m.x - m0.x, dy = m.y - m0.y;
+    const d = Math.hypot(dx, dy), R = (REACH + 0.05 * run) * s.b.k;
+    if (d > R) { dx *= R / d; dy *= R / d; }
+    o[0] = m0.x + dx - Math.sin(m.f) * side * w; o[1] = m0.y + dy + Math.cos(m.f) * side * w; o[2] = 0;
+    return o;
+  }
+  stepMan(s, t, dt, fast) {
+    const T = this.tape, b = s.b, m = T.man(s.i, t, this.tmpM || (this.tmpM = {}));
+    if (!s.init || dt < -1e-6 || Math.hypot(m.x - s.x, m.y - s.y) > Math.max(1.5, 12 * Math.abs(dt))) this.reset(s, t, m);
+    const vel = Math.hypot(m.vx, m.vy), k = dt > 0 ? 1 - Math.exp(-dt / 0.1) : 1;
+    s.x = m.x; s.y = m.y; s.vx = m.vx; s.vy = m.vy;
+    s.v += (vel - s.v) * k;
+    // facing turns at a man's pace, not in one frame
+    const was = s.yaw, turn = wrap(m.f - s.yaw), maxTurn = (fast ? 100 : 11) * Math.max(dt, 0);
+    s.yaw = wrap(s.yaw + clamp(turn, -maxTurn, maxTurn) * (fast ? 1 : Math.min(1, k * 3)));
+    if (dt > 0) s.yawRate += (wrap(s.yaw - was) / dt - s.yawRate) * (1 - Math.exp(-dt / 0.2));
+    const fx = Math.cos(s.yaw), fy = Math.sin(s.yaw), vF = m.vx * fx + m.vy * fy;
+    if (dt > 0) { s.accF += ((vF - s.vF) / dt - s.accF) * (1 - Math.exp(-dt / 0.25)); s.vF = vF; }
+    // the one-shots on now
+    const L = this.legs[s.i], U = this.arms[s.i];
+    while (s.li < L.length && L[s.li].b <= t) s.li++;
+    while (s.ui < U.length && U[s.ui].b <= t) s.ui++;
+    const A = s.li < L.length && L[s.li].a <= t ? L[s.li] : null, Up = s.ui < U.length && U[s.ui].a <= t ? U[s.ui] : null;
+    if (s.act && s.act !== A) this.finish(s, s.act, t);
+    if (A && s.act !== A) this.start(s, A, t);
+    s.act = fast ? null : A;
+    s.fast = fast;
+    if (fast && A) { this.finish(s, A, t); }
+    this.gait(s, t, dt, fast);
+    this.pose(s, t, s.act, Up);
+  }
+  start(s, A, t) {
+    s.act = A;
+    const b = s.b;
+    A.cap = s.feet.map((ft) => ({ g: ft.g.slice(), h: ft.st === 1 ? ft.h : 0, yaw: ft.yaw, pitch: ft.pitch }));
+    for (const ft of s.feet) ft.own = true;
+    const m0 = this.tape.man(s.i, A.t0, {});
+    if (A.yaw === null) A.yaw = s.v > 1 && A.k !== 'fall' ? s.yaw : Math.hypot(m0.vx, m0.vy) > 1 ? Math.atan2(m0.vy, m0.vx) : m0.f;
+    if (A.k === 'kick' || A.k === 'touch') {
+      // the body moves up to the ball so the foot can reach it; the planted foot goes beside the ball
+      const [ux, uy] = A.u, lx = -uy, ly = ux, side = A.f ? -1 : 1, sideS = -side;
+      const Q = A.q, c = [Q[0] - ux * 0.12 * b.k, Q[1] - uy * 0.12 * b.k, clamp(Q[2] + 0.06, b.ankleH, 0.75 * b.leg)];
+      const want = [Q[0] - ux * 0.3 * b.k + lx * side * 0.14 * b.k, Q[1] - uy * 0.3 * b.k + ly * side * 0.14 * b.k];
+      let ox = want[0] - m0.x, oy = want[1] - m0.y; const ol = Math.hypot(ox, oy), lim = A.k === 'touch' ? 0.45 : 0.8;
+      if (ol > lim) { ox *= lim / ol; oy *= lim / ol; }
+      A.off = [ox, oy];
+      const S = [Q[0] - ux * 0.1 * b.k + lx * sideS * 0.24 * b.k, Q[1] - uy * 0.1 * b.k + ly * sideS * 0.24 * b.k, 0];
+      const pw = A.pow, L0 = b.leg, yawU = Math.atan2(uy, ux);
+      const back = [c[0] - ux * (0.25 + 0.3 * pw) * L0, c[1] - uy * (0.25 + 0.3 * pw) * L0, c[2] + (0.12 + 0.25 * pw) * L0];
+      const follow = [c[0] + ux * (0.25 + 0.35 * pw) * L0, c[1] + uy * (0.25 + 0.35 * pw) * L0, c[2] + (0.08 + 0.45 * pw) * L0];
+      const land = this.plant(s, A.f, A.b, 1.2, 0.5, []);
+      const cap = A.cap[A.f], ca = ankle(b, cap.g, cap.yaw, cap.pitch, cap.h).o;
+      const tb = A.k === 'touch' ? 0.08 : 0.1 + 0.05 * pw, tf = A.k === 'touch' ? 0.08 : 0.1 + 0.06 * pw;
+      A.keys = [[A.a, ...ca, cap.pitch], [A.t0 - tb, ...back, -0.7], [A.t0, ...c, A.k === 'touch' ? -0.1 : -0.45], [A.t0 + tf, ...follow, -0.35], [A.b, land[0], land[1], b.ankleH, 0]];
+      if (A.b - A.t0 < tf + 0.06) A.keys.splice(3, 1);
+      A.footYaw = yawU;
+      const sc = A.cap[1 - A.f], near = Math.hypot(sc.g[0] - S[0], sc.g[1] - S[1]) < 0.12 && !sc.h;
+      A.sup = { from: sc.g, h0: sc.h, to: near ? sc.g : S, yaw0: sc.yaw, yaw1: yawU, tLand: Math.max(A.a + 0.06, A.t0 - (A.k === 'touch' ? 0.02 : 0.1)) };
+    } else if (A.k === 'head') {
+      const bk = 0.08 + A.back; // the head rides about 8 cm ahead of the hips at the nod
+      let ox = A.q[0] - Math.cos(A.yaw) * bk - m0.x, oy = A.q[1] - Math.sin(A.yaw) * bk - m0.y; const ol = Math.hypot(ox, oy);
+      if (ol > 0.8) { ox *= 0.8 / ol; oy *= 0.8 / ol; }
+      A.off = [ox, oy];
+    } else if (A.k === 'slide') {
+      const fx = Math.cos(A.yaw), fy = Math.sin(A.yaw);
+      let ox = A.q[0] - fx * 0.95 * b.leg - m0.x, oy = A.q[1] - fy * 0.95 * b.leg - m0.y; const ol = Math.hypot(ox, oy);
+      if (ol > 1.2) { ox *= 1.2 / ol; oy *= 1.2 / ol; }
+      A.off = [ox, oy];
+    } else A.off = [0, 0];
+  }
+  finish(s, A, t) {
+    // the feet go back to walking where they are, the last one down just landed
+    for (let f = 0; f < 2; f++) {
+      const ft = s.feet[f];
+      if (ft.own && A.endFeet) { ft.g = [A.endFeet[f][0], A.endFeet[f][1], 0]; ft.yaw = A.endYaw ?? s.yaw; }
+      Object.assign(ft, { st: 0, h: 0, pitch: 0, own: false });
+    }
+    const last = A.k === 'kick' || A.k === 'touch' ? A.f : 0;
+    s.phi = frac(0.02 - OFF[last]);
+    s.frozen = false;
+    s.act = null;
+  }
+
+  gait(s, t, dt, fast) {
+    const b = s.b, vr = s.v / b.sc, fx = Math.cos(s.yaw), fy = Math.sin(s.yaw);
+    const dirDot = s.v > 0.3 ? (s.vx * fx + s.vy * fy) / Math.max(s.v, 1e-3) : 1;
+    // backpedaling and side steps are shorter and quicker
+    const cad = (table(CAD, vr) / b.sc) * (1 + (0.3 * clamp(0.4 - dirDot, 0, 1.4)) / 1.4), cyc = Math.max(cad, 1.6) / 2;
+    // the ground a foot covers while down stays within what the leg spans, so a short man steps off sooner
+    const D = Math.max(Math.min(table(DUTY, vr), (SPAN * b.k * cyc) / Math.max(s.v, 0.1)), 0.18);
+    s.D = D; s.cyc = cyc; s.run = ease((vr - 1.8) / 1.0);
+    const own = s.feet[0].own;
+    if (fast) {
+      // too quick to see a step land: legs cycle under the body, nothing planted
+      s.phi = frac(s.phi + Math.min(cyc * Math.max(dt, 0), 0.2));
+      const cl = (s.v * D) / cyc;
+      for (let f = 0; f < 2; f++) {
+        const ft = s.feet[f], psi = frac(s.phi + OFF[f]), side = f ? -1 : 1, w = 0.08 * b.k;
+        const mx = s.v > 0.2 ? s.vx / s.v : fx, my = s.v > 0.2 ? s.vy / s.v : fy;
+        const st = psi < D, sp = st ? 0.5 - psi / D : -0.5 + ease((psi - D) / (1 - D));
+        Object.assign(ft, { st: 0, g: [s.x + mx * cl * sp - fy * side * w, s.y + my * cl * sp + fx * side * w, 0], yaw: s.yaw, pitch: 0, own: false,
+          h: st ? 0 : Math.min((0.08 + 0.06 * s.v) * b.k, 0.45 * b.leg) * Math.sin((Math.PI * (psi - D)) / (1 - D)) });
+      }
+      s.frozen = false;
+      return;
+    }
+    if (own) return;
+    // standing still: stop stepping once both feet are flat near where they belong
+    const still = s.v < 0.25;
+    let err = 0, yawErr = 0;
+    for (let f = 0; f < 2; f++) {
+      const ft = s.feet[f], side = f ? -1 : 1, w = 0.11 * b.k;
+      err = Math.max(err, Math.hypot(ft.g[0] - (s.x - fy * side * w), ft.g[1] - (s.y + fx * side * w)) + (ft.st ? 1 : 0));
+      yawErr = Math.max(yawErr, Math.abs(wrap(ft.yaw - s.yaw)));
+    }
+    if (still && err < 0.1 && yawErr < 0.5) s.frozen = true;
+    if (s.frozen && (!still || err > 0.16 || yawErr > 0.6)) s.frozen = false;
+    const phi0 = s.phi;
+    if (!s.frozen) s.phi = frac(s.phi + Math.min(cyc * Math.max(dt, 0), 0.24));
+    const moving = clamp(s.v / 1.0, 0, 1), landP = (0.28 * (1 - s.run) + 0.1 * s.run) * moving, toeP = -0.6 * moving;
+    // landings first, so a foot stepping off knows whether the other one is down
+    for (let f = 0; f < 2; f++) {
+      const ft = s.feet[f], psi = frac(s.phi + OFF[f]), psi0 = frac(phi0 + OFF[f]);
+      if (ft.st === 1) {
+        if (psi < psi0) { ft.st = 0; ft.g = ft.b.slice(); ft.h = 0; ft.yaw = s.yaw; if (this.log) this.log.push([s.i, f, t, ft.g[0], ft.g[1], s.v]); }
+        else {
+          const sp = clamp((psi - ft.psiLift) / (1 - ft.psiLift), 0, 1), tLand = t + (1 - psi) / cyc;
+          ft.b = this.plant(s, f, tLand, cyc, D, ft.b || []);
+          const e = ease(sp);
+          ft.g = [lerp(ft.a[0], ft.b[0], e), lerp(ft.a[1], ft.b[1], e), 0];
+          ft.h = ft.lift * Math.sin(Math.PI * sp);
+          ft.yaw = ft.yaw0 + wrap(s.yaw - ft.yaw0) * e;
+          ft.pitch = lerp(ft.pitch0, landP, ease(sp * 1.25 - 0.25));
+        }
+      }
+    }
+    for (let f = 0; f < 2; f++) {
+      const ft = s.feet[f], psi = frac(s.phi + OFF[f]);
+      if (ft.st === 0) {
+        // slowing down or turning stretches the time a foot is down: one left as far from its hip as a toe-off steps
+        // off early (a walk keeps the other foot down meanwhile)
+        const side = f ? -1 : 1, hx = s.x - fy * side * b.hipW, hy = s.y + fx * side * b.hipW;
+        const behind = (s.feet[1 - f].st === 0 || s.run > 0.5) && psi >= 0.5 * D && Math.hypot(ft.g[0] - hx, ft.g[1] - hy) > (SPAN - REACH) * b.k;
+        if ((psi >= D || behind) && !s.frozen) {
+          Object.assign(ft, { st: 1, a: ft.g.slice(), psiLift: psi, lift: Math.min((0.08 + 0.06 * s.v) * b.k, 0.45 * b.leg), yaw0: ft.yaw, pitch0: ft.pitch, b: ft.g.slice() });
+        } else {
+          const u = psi / D;
+          ft.pitch = s.frozen ? ft.pitch * 0.8 : u < 0.15 ? landP * (1 - u / 0.15) : u > 0.6 ? toeP * ((u - 0.6) / 0.4) ** 2 : 0;
+        }
+      }
+    }
+  }
+
+  pose(s, t, A, Up) {
+    const b = s.b, k = A ? A.k : '', out = this.parts, base = s.i * PARTS * 12;
+    let yaw = s.yaw, px = s.x, py = s.y;
+    // body moves for the one-shot: toward the ball, down for a slide, a fall or a dive
+    let wBody = 0, dz = 0, pitchB = 0, rollB = 0, nod = 0, lean2 = 0;
+    if (A) {
+      const w = env(t, A.a, A.t0 - 0.05, A.t0 + 0.12, A.b);
+      px += A.off[0] * w; py += A.off[1] * w;
+      if (k === 'slide' || k === 'fall' || k === 'dive') {
+        wBody = k === 'slide' ? env(t, A.a, A.t0 - 0.02, A.t0 + 0.9, A.b) : k === 'fall' ? env(t, A.a, A.t0 + 0.45, A.t0 + 1.7, A.b) : env(t, A.t0 - 0.2, A.t0, A.t0 + 1.1, A.b);
+        yaw = A.yaw + wrap(s.yaw - A.yaw) * (1 - wBody);
+      }
+    }
+    const F = [Math.cos(yaw), Math.sin(yaw), 0], Lf = [-F[1], F[0], 0], vr = s.v / b.sc, run = s.run || 0;
+    // the hips: a walk rides over the planted leg, a run sinks into it, a planted foot is always within reach
+    const moving = clamp(s.v / 1.2, 0, 1);
+    let hp = b.hipH * (1 - 0.03 * run - 0.02 * clamp(vr / 8, 0, 1));
+    hp += b.k * (0.012 * (1 - run) - 0.03 * run) * moving * Math.cos(4 * Math.PI * (s.phi - (s.D || 0.6) / 2));
+    // feet, from the steps or from the one-shot
+    const feet = [0, 1].map((f) => this.footPose(s, f, t, A, px, py, F, Lf));
+    if (A && k === 'head' && A.J > 0.06) dz += this.jumpZ(A, t);
+    if (A && k === 'head') { nod = -0.35 * env(t, A.t0 - 0.32, A.t0 - 0.14, A.t0 - 0.1, A.t0) + 0.5 * env(t, A.t0 - 0.06, A.t0 + 0.03, A.t0 + 0.1, A.t0 + 0.32); lean2 = -0.2 * env(t, A.t0 - 0.35, A.t0 - 0.12, A.t0 - 0.1, A.t0) + 0.25 * env(t, A.t0 - 0.05, A.t0 + 0.05, A.t0 + 0.12, A.t0 + 0.35); }
+    if (A && (k === 'kick' || k === 'touch')) lean2 = -0.14 * A.pow * env(t, A.t0 - 0.15, A.t0, A.t0 + 0.05, A.t0 + 0.3);
+    if (k === 'slide') { hp = lerp(hp, 0.2 * b.k, wBody); pitchB = -1.0 * wBody; }
+    if (k === 'fall') { hp = lerp(hp, 0.16 * b.k, wBody); pitchB = 1.42 * wBody; }
+    if (k === 'dive') {
+      const up = env(t, A.t0 - 0.2, A.t0 - 0.02, A.t0, A.t0 + 0.42), hd = clamp(A.q[2] * 0.55 + 0.35, 0.3, 1.25);
+      const shift = Math.min(Math.max(A.lat - 1.0, 0), 1.4) * ease((t - A.t0 + 0.2) / 0.2);
+      px += -F[1] * A.side * shift; py += F[0] * A.side * shift;
+      hp = lerp(lerp(hp, 0.2 * b.k, wBody), hd, up * wBody);
+      hp -= 0.1 * env(t, A.a, A.t0 - 0.25, A.t0 - 0.22, A.t0 - 0.15);
+      rollB = -A.side * 1.35 * wBody;
+    }
+    // the trunk: leans with speed and push, into turns, twists against the stride
+    const lean = clamp(0.03 + 0.025 * Math.max(0, s.vF || 0) + 0.035 * clamp(s.accF || 0, -3, 5), -0.15, 0.35) * (1 - wBody) + lean2;
+    const square = k === 'head' ? env(t, A.a, A.t0 - 0.15, A.t0 + 0.1, A.b) : 0; // square to the ball, not leaning into a turn
+    const roll = clamp(-0.02 * s.v * (s.yawRate || 0), -0.3, 0.3) * (1 - wBody) * (1 - square) + rollB;
+    const twist = (s.feet[0].own ? 0 : -Math.min(0.06 + 0.02 * s.v, 0.18) * moving * Math.cos(2 * Math.PI * s.phi));
+    const frame = (yw, pitch, rl) => {
+      let f = [Math.cos(yw), Math.sin(yw), 0], l = [-f[1], f[0], 0], u = UP;
+      if (pitch) { u = rot(u, l, pitch); f = rot(f, l, pitch); }
+      if (rl) { u = rot(u, f, rl); l = cross(u, f); }
+      return { f, l, u };
+    };
+    const pf = frame(yaw + twist, pitchB, rollB), cf = frame(yaw - 0.6 * twist, pitchB + lean, rollB + roll);
+    // planted feet within reach of the hips: the hips come down rather than a foot sliding
+    const hp0 = hp;
+    for (let f = 0; f < 2; f++) {
+      const ft = feet[f];
+      if (!ft.planted) continue;
+      const side = f ? -1 : 1, hx = px + pf.l[0] * side * b.hipW, hy = py + pf.l[1] * side * b.hipW, r = 0.995 * b.leg;
+      const q = r * r - (ft.o[0] - hx) ** 2 - (ft.o[1] - hy) ** 2;
+      const need = q > 0 ? ft.o[2] + Math.sqrt(q) - dz - pf.l[2] * side * b.hipW : -1;
+      if (need < 0.8 * b.hipH && !s.feet[f].own && s.feet[f].st === 0 && !wBody) { this.liftNow(s, f, t); feet[f] = this.footPose(s, f, t, A, px, py, F, Lf); }
+      else if (need > 0) hp = Math.min(hp, need);
+    }
+    s.drop = hp0 - hp;
+    const P = [px, py, hp + dz];
+    const Wst = add(P, pf.u, b.waist), C = add(Wst, cf.u, b.spine);
+    // legs
+    const hips = [add(P, pf.l, b.hipW), add(P, pf.l, -b.hipW)], knees = [], ank = [];
+    for (let f = 0; f < 2; f++) {
+      const pole = add(add(cf.f, pf.f), pf.l, (f ? -1 : 1) * 0.15);
+      const [kn, an] = reach(hips[f], feet[f].o, b.thigh, b.shin, pole);
+      knees.push(kn); ank.push(an);
+    }
+    // arms: a swing against the legs, or reaching for something
+    const sh = [add(add(C, cf.u, -0.03 * b.H), cf.l, b.shoulderW), add(add(C, cf.u, -0.03 * b.H), cf.l, -b.shoulderW)];
+    const swing = Math.min(0.12 + 0.1 * s.v, 0.85) * moving, elbow = 0.3 + 1.2 * run;
+    const hands = [0, 1].map((f) => {
+      const side = f ? -1 : 1, th = (s.feet[0].own ? 0 : 1) * swing * (f ? 1 : -1) * Math.cos(2 * Math.PI * s.phi);
+      return this.fk(sh[f], cf, side, th, 0.1, elbow, b);
+    });
+    this.armOverlay(s, t, A, Up, cf, sh, hands, C, wBody, P);
+    const elbows = [], wrists = [];
+    for (let f = 0; f < 2; f++) {
+      const side = f ? -1 : 1, pole = add(add(mul(cf.f, -0.7), cf.u, -0.4), cf.l, side * 0.45);
+      const [el, wr] = reach(sh[f], hands[f], b.upper, b.fore, pole);
+      elbows.push(el); wrists.push(wr);
+    }
+    // the head looks at the ball
+    const ball = this.ballAt, want = clamp(wrap(Math.atan2(ball.y - py, ball.x - px) - yaw), -1.1, 1.1) * (1 - wBody);
+    s.headYaw += (want - s.headYaw) * 0.15;
+    const hf0 = rot(cf.f, cf.u, s.headYaw), hl0 = cross(cf.u, hf0), hu = rot(cf.u, hl0, nod + 0.12 * (1 - wBody) * (k === 'head' ? 0 : 1));
+    const Hc = add(C, hu, b.neck);
+    // write the parts: basis left, along, front and origin per part
+    const put = (p, X, Y, Z, O) => { const o = base + p * 12; out[o] = X[0]; out[o + 1] = X[1]; out[o + 2] = X[2]; out[o + 3] = Y[0]; out[o + 4] = Y[1]; out[o + 5] = Y[2]; out[o + 6] = Z[0]; out[o + 7] = Z[1]; out[o + 8] = Z[2]; out[o + 9] = O[0]; out[o + 10] = O[1]; out[o + 11] = O[2]; };
+    const bone = (p, A0, B0, hint, alt) => {
+      const Y = sub(B0, A0), yn = norm(Y);
+      let X = sub(hint, mul(yn, dot(hint, yn)));
+      if (len(X) < 0.2) X = sub(alt, mul(yn, dot(alt, yn)));
+      X = norm(X);
+      put(p, X, Y, cross(X, yn), A0);
+    };
+    put(0, pf.l, pf.u, pf.f, P);
+    put(1, cf.l, sub(C, Wst), cf.f, Wst);
+    put(2, hl0, hu, cross(hl0, hu), Hc); // square axes: the extra nod on hu would shear the head
+    for (let f = 0; f < 2; f++) {
+      bone(3 + f, sh[f], elbows[f], cf.l, cf.f);
+      bone(5 + f, elbows[f], wrists[f], cf.l, cf.f);
+      bone(7 + f, hips[f], knees[f], pf.l, pf.f);
+      bone(9 + f, knees[f], ank[f], pf.l, pf.f);
+      const fp = feet[f], fl = norm(cross(fp.up, fp.fwd));
+      put(11 + f, fl, fp.up, fp.fwd, ank[f]);
+    }
+    const c = s.i * 3;
+    this.chest[c] = C[0]; this.chest[c + 1] = C[1]; this.chest[c + 2] = C[2];
+    s.P = P; s.hands = [wrists[0], wrists[1]]; s.cf = cf; s.Hc = Hc; s.ank = ank; s.tgt = [feet[0].o, feet[1].o];
+  }
+  /** A planted foot the hips can no longer reach goes now, and its stride starts from here. */
+  liftNow(s, f, t) {
+    this.forced++;
+    const ft = s.feet[f];
+    let psi = frac(s.phi + OFF[f]);
+    // late in its time down the foot just steps off early; only a foot that just landed moves the stride along
+    if (psi < 0.5 * s.D) { s.phi = frac(s.D + 0.01 - OFF[f]); psi = s.D + 0.01; }
+    Object.assign(ft, { st: 1, a: ft.g.slice(), psiLift: Math.min(psi, 0.95), lift: 0.08 * s.b.k, yaw0: ft.yaw, pitch0: ft.pitch, b: ft.g.slice() });
+  }
+  jumpZ(A, t) {
+    const u = (t - A.t0) / A.Tu;
+    let z = Math.abs(u) < 1 ? A.J * (1 - u * u) : 0;
+    z -= 0.08 * env(t, A.t0 - A.Tu - 0.17, A.t0 - A.Tu - 0.06, A.t0 - A.Tu - 0.05, A.t0 - A.Tu + 0.02);
+    z -= 0.07 * env(t, A.t0 + A.Tu - 0.02, A.t0 + A.Tu + 0.06, A.t0 + A.Tu + 0.08, A.t0 + A.Tu + 0.2);
+    return z;
+  }
+  /** One foot this frame: { o: ankle, fwd, up, planted }. */
+  footPose(s, f, t, A, px, py, F, Lf) {
+    const b = s.b, ft = s.feet[f], side = f ? -1 : 1;
+    const walk = () => { const a = ankle(b, ft.g, ft.yaw, ft.pitch || 0, ft.h || 0); a.planted = ft.st === 0 && !ft.h; return a; };
+    if (!A || !ft.own) return walk();
+    const k = A.k, cap = A.cap[f], capA = () => ankle(b, cap.g, cap.yaw, cap.pitch, cap.h);
+    const under = (h = 0) => { const g = [px + Lf[0] * side * 0.1 * b.k, py + Lf[1] * side * 0.1 * b.k, 0]; return ankle(b, g, Math.atan2(F[1], F[0]), 0, h); };
+    let r;
+    if (k === 'kick' || k === 'touch') {
+      if (f === A.f) {
+        const K = A.keys, p = keyed(K, t), yaw = A.footYaw, t1 = K[1][0], tn = K[K.length - 2][0];
+        // the foot rises before it swings back and comes down after the follow-through, as in a step, so it never
+        // skims the grass (the keys alone move it along the ground as fast as they lift it)
+        const bump = (u) => 0.1 * b.k * Math.sin(Math.PI * clamp(u, 0, 1));
+        const lift = t < t1 && t1 - K[0][0] > 1e-3 ? bump((t - K[0][0]) / (t1 - K[0][0])) : t > tn && A.b - tn > 1e-3 ? bump((t - tn) / (A.b - tn)) : 0;
+        const fx = Math.cos(yaw), fy = Math.sin(yaw), cp = Math.cos(p[3]), sp = Math.sin(p[3]);
+        r = { o: [p[0], p[1], Math.max(p[2], b.ankleH * 0.9, b.ankleH + lift)], fwd: [fx * cp, fy * cp, sp], up: [-fx * sp, -fy * sp, cp], planted: false };
+        if (t >= A.b - 1e-3) r.planted = true;
+      } else {
+        const S = A.sup, u = clamp((t - A.a) / (S.tLand - A.a), 0, 1), e = ease(u), moved = Math.hypot(S.to[0] - S.from[0], S.to[1] - S.from[1]) > 1e-3;
+        const g = [lerp(S.from[0], S.to[0], e), lerp(S.from[1], S.to[1], e), 0], h = moved || S.h0 ? Math.max(S.h0 * (1 - e), 0.1 * b.k * Math.sin(Math.PI * u) * (moved ? 1 : 0)) : 0;
+        r = ankle(b, g, S.yaw0 + wrap(S.yaw1 - S.yaw0) * e, 0, h);
+        r.planted = u >= 1;
+      }
+      A.endFeet = A.endFeet || [[0, 0], [0, 0]];
+      A.endFeet[f] = [r.o[0], r.o[1]];
+      return r;
+    }
+    if (k === 'head') {
+      if (A.J <= 0.06) { ft.own = false; return walk(); }
+      const air = env(t, A.t0 - A.Tu - 0.02, A.t0 - A.Tu + 0.08, A.t0 + A.Tu - 0.08, A.t0 + A.Tu + 0.01);
+      const hip = this.jumpZ(A, t), fly = under(Math.max(0, hip + b.ankleH * 0.2 - 0.06));
+      if (t < A.t0) { const c = capA(), g0 = ankle(b, cap.g, cap.yaw, 0, 0); r = { ...fly, o: mix(mix(c.o, g0.o, ease((t - A.a) / 0.12)), fly.o, air) }; }
+      else {
+        if (!A.landed && t >= A.t0 + A.Tu) A.landed = [0, 1].map((ff) => { const sd = ff ? -1 : 1; return [px + Lf[0] * sd * 0.1 * b.k, py + Lf[1] * sd * 0.1 * b.k]; });
+        r = A.landed ? { ...fly, o: mix(ankle(b, [A.landed[f][0], A.landed[f][1], 0], Math.atan2(F[1], F[0]), 0, 0).o, fly.o, air) } : fly;
+      }
+      r.planted = air < 0.01;
+      A.endFeet = A.endFeet || [[0, 0], [0, 0]];
+      A.endFeet[f] = [r.o[0], r.o[1]];
+      A.endYaw = Math.atan2(F[1], F[0]);
+      return r;
+    }
+    // slide, fall, dive: the legs follow the body down and come back under it
+    const w = k === 'slide' ? env(t, A.a, A.t0 - 0.02, A.t0 + 0.9, A.b) : k === 'fall' ? env(t, A.a, A.t0 + 0.45, A.t0 + 1.7, A.b) : env(t, A.t0 - 0.2, A.t0, A.t0 + 1.1, A.b);
+    const stand = t < A.t0 ? capA() : under();
+    let o;
+    if (k === 'slide') {
+      const lead = f === (A.f ?? 1);
+      o = lead ? [px + F[0] * 0.92 * b.leg, py + F[1] * 0.92 * b.leg, 0.1 * b.k] : [px + F[0] * 0.2 * b.leg + Lf[0] * side * 0.18, py + F[1] * 0.2 * b.leg + Lf[1] * side * 0.18, 0.08 * b.k];
+    } else if (k === 'fall') o = [px - F[0] * 0.85 * b.leg + Lf[0] * side * 0.13, py - F[1] * 0.85 * b.leg + Lf[1] * side * 0.13, 0.09 * b.k];
+    else {
+      const rollU = rot(UP, F, -A.side * 1.35 * w), lat = rot(Lf, F, -A.side * 1.35 * w);
+      const hipZ = 0.2 * b.k, hip = [px + lat[0] * side * b.hipW, py + lat[1] * side * b.hipW, hipZ];
+      o = add(add(hip, rollU, -0.93 * b.leg), lat, side * 0.1);
+      o[2] = Math.max(o[2], 0.07);
+    }
+    r = { ...stand, o: mix(stand.o, o, w) };
+    r.planted = w < 0.01;
+    A.endFeet = A.endFeet || [[0, 0], [0, 0]];
+    A.endFeet[f] = [r.o[0], r.o[1]];
+    A.endYaw = Math.atan2(F[1], F[0]);
+    return r;
+  }
+  /** Wrist target for an arm hanging from shoulder sh: flexion th forward, abduction ab out, elbow bent el. */
+  fk(sh, cf, side, th, ab, el, b) {
+    let d = add(mul(cf.u, -Math.cos(th)), cf.f, Math.sin(th));
+    d = norm(add(mul(d, Math.cos(ab)), cf.l, side * Math.sin(ab)));
+    let ax = cross(d, cf.f);
+    ax = len(ax) < 1e-3 ? cf.l : norm(ax);
+    const e = rot(d, ax, el);
+    return add(add(sh, d, b.upper), e, b.fore);
+  }
+  armOverlay(s, t, A, Up, cf, sh, hands, C, wBody, P) {
+    const b = s.b, k = A?.k;
+    const toward = (f, T, w) => { if (w > 0) hands[f] = mix(hands[f], T, w); };
+    const angles = (f, th, ab, el, w) => toward(f, this.fk(sh[f], cf, f ? -1 : 1, th, ab, el, b), w);
+    if (k === 'kick' || k === 'touch') {
+      const w = env(t, A.a, A.t0 - 0.1, A.t0 + 0.1, A.b) * (0.5 + 0.5 * A.pow);
+      angles(1 - A.f, 0.5, 0.75, 0.6, w); angles(A.f, -0.4, 0.35, 0.5, w);
+    }
+    if (k === 'head') { const w = env(t, A.a, A.t0 - 0.15, A.t0 + 0.1, A.b); angles(0, 1.0, 0.6, 0.9, w); angles(1, 1.0, 0.6, 0.9, w); }
+    if (k === 'slide') { angles(A.f ? 0 : 1, -0.9, 0.5, 0.2, wBody); angles(A.f ?? 1, 1.2, 0.8, 0.4, wBody); }
+    if (k === 'fall') { angles(0, 1.6, 0.35, 0.3, wBody); angles(1, 1.6, 0.35, 0.3, wBody); }
+    if (k === 'dive') {
+      const reachW = env(t, A.t0 - 0.25, A.t0 - 0.02, A.t0 + 0.1, A.t0 + 0.6);
+      for (let f = 0; f < 2; f++) {
+        angles(f, 2.9, 0.15, 0.1, wBody);
+        const side = f ? -1 : 1;
+        toward(f, [A.q[0] + cf.f[0] * 0.08 * side, A.q[1] + cf.f[1] * 0.08 * side, A.q[2] + 0.1], reachW * 0.85);
+      }
+    }
+    if (!Up || wBody > 0.5) return;
+    const u = Up.k, ball = this.tape.ball(t, this.tmpB || (this.tmpB = {}));
+    if (u === 'catch') {
+      const w = env(t, Up.a, Up.t0 - 0.12, Up.t0 + 0.12, Up.b), T = t <= Up.t0 ? [ball.x, ball.y, ball.z + 0.11] : this.holdAt(s, C, cf);
+      for (let f = 0; f < 2; f++) toward(f, add(T, cf.l, (f ? -1 : 1) * 0.1), w);
+    } else if (u === 'hold') {
+      const w = env(t, Up.a, Up.a + 0.12, Up.b - 0.15, Up.b), T = this.holdAt(s, C, cf);
+      for (let f = 0; f < 2; f++) toward(f, add(T, cf.l, (f ? -1 : 1) * 0.1), w);
+    } else if (u === 'throw') {
+      // pick it up, both hands behind the head, over the top, follow through
+      const up = add(C, cf.u, 0.3 * b.H), behind = add(up, cf.f, -0.12), front = add(add(C, cf.u, 0.12 * b.H), cf.f, 0.45);
+      const low = add(add(P, cf.f, 0.35), cf.u, 0.1);
+      const T = t < Up.a + 0.3 ? mix(low, behind, ease((t - Up.a) / 0.3)) : t < Up.t0 - 0.3 ? behind : t < Up.t0 ? mix(behind, add(up, cf.f, 0.25), ease((t - Up.t0 + 0.3) / 0.3)) : mix(add(up, cf.f, 0.25), front, ease((t - Up.t0) / 0.25));
+      const w = env(t, Up.a, Up.a + 0.15, Up.b - 0.15, Up.b);
+      for (let f = 0; f < 2; f++) toward(f, add(T, cf.l, (f ? -1 : 1) * 0.11), w);
+    } else if (u === 'celebrate') {
+      const w = env(t, Up.a, Up.a + 0.35, Up.b - 0.6, Up.b), pump = 0.25 * Math.sin((t - Up.a) * 9);
+      angles(0, 2.6 + pump, 0.35, 0.5, w); angles(1, 2.6 - pump, 0.35, 0.5, w);
+    }
+  }
+  holdAt(s, C, cf) { return add(add(C, cf.f, 0.24), cf.u, -0.06); }
+
+  /** The ball as drawn: the fit, held in a keeper's or thrower's hands, or resting in the net after a goal. */
+  stepBall(t) {
+    const o = this.tape.ball(t, this.ballAt);
+    o.held = false;
+    for (const s of this.st) {
+      const U = this.arms[s.i], Up = s.ui < U.length && U[s.ui].a <= t ? U[s.ui] : null;
+      if (!Up || !s.hands) continue;
+      const mid = mul(add(s.hands[0], s.hands[1]), 0.5), hold = Up.k === 'hold' || (Up.k === 'catch' && t > Up.t0) || (Up.k === 'throw' && t <= Up.t0);
+      let w = 0, at = mid;
+      if (Up.k === 'throw') { at = add(mid, s.cf.f, 0.02); w = t <= Up.t0 ? ease((t - Up.a - 0.1) / 0.2) : 0; }
+      else if (hold) { at = add(mid, s.cf.f, 0.06); w = Up.k === 'hold' ? env(t, Up.a, Up.a + 0.05, Up.b - 0.3, Up.b) : 1; }
+      if (w > 0) { o.x = lerp(o.x, at[0], w); o.y = lerp(o.y, at[1], w); o.z = lerp(o.z, at[2] - 0.11, w); o.vx *= 1 - w; o.vy *= 1 - w; o.vz *= 1 - w; o.held = true; s.release = { t: Up.k === 'throw' ? Up.t0 : Up.b, at: [o.x, o.y, o.z] }; }
+      else if (s.release && t > s.release.t && t < s.release.t + 0.3) {
+        // a throw leaves from the hands, not from the grass where the tape has it
+        const r = s.release, q = this.tape.ball(r.t, {}), e = (1 - (t - r.t) / 0.3) ** 2;
+        o.x += (r.at[0] - q.x) * e; o.y += (r.at[1] - q.y) * e; o.z = Math.max(0, o.z + (r.at[2] - q.z) * e);
+      }
+    }
+    let net = false;
+    for (const g of this.nets) {
+      // from a moment before the goal's tick: the tape may already have the ball back on the spot
+      if (t < g - 0.12 || t > g + 3) continue;
+      net = true;
+      // carry on into the net from where the ball was just before it was put back on the spot
+      const q = this.tape.ball(g - 0.12, {}), d = t - g + 0.12, slow = (1 - Math.exp(-5 * d)) / 5;
+      // the net stops it behind the line; in front of the line it just flies on
+      const gx = q.x < 52.5 ? 0 : 105, depth = 1.8, x = q.x + q.vx * slow, past = gx ? x > gx : x < 0;
+      o.x = gx ? Math.min(x, gx + depth) : Math.max(x, -depth);
+      o.y = past ? clamp(q.y + q.vy * slow, 30.5, 37.5) : q.y + q.vy * slow;
+      o.z = clamp(q.z + q.vz * slow - (G / 2) * d * d, 0, past ? 2.3 : 9);
+      o.vx = o.vy = o.vz = 0; o.jump = false;
+    }
+    // out of the net and onto the center spot is a cut, not a flight
+    if (this.inNet && !net) o.jump = true;
+    this.inNet = net;
+    return o;
+  }
+}
