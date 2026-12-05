@@ -13,7 +13,20 @@ const R = bodyOf(181); // the man the meshes are modeled on
 const BALL = 0.11;
 // how far from the middle the TV camera lets the ball go across the frame, as a share of the half-width (`aim`)
 const EDGE = 0.6;
+// and the tactical camera, either way (its frame shows more, so the ball may go further out)
+const EDGE_TOP = 0.75;
+// and up and down on TV on a phone, where a lofted ball over the far side left the top of the frame
+const EDGE_UP = 0.7;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
+/** Where the foot and the top of the frame meet the grass, for a camera at pos looking at at with C meters across
+ * there: distances along the ground from under the camera, the way it looks (negative: behind it; Infinity: the sky). */
+function reach(pos, at, C, asp) {
+  const dh = Math.hypot(at.x - pos.x, at.z - pos.z), dy = pos.y - at.y, a = Math.atan2(dy, dh);
+  // half the angle of view up and down, as aim sets the fov (12 to 60 degrees)
+  const half = clamp(Math.atan(C / 2 / Math.hypot(dh, dy) / asp), Math.PI / 30, Math.PI / 6);
+  const g = (b) => (b <= 1e-3 ? Infinity : pos.y / Math.tan(b));
+  return [g(a + half), g(a - half)];
+}
 const rng = (a) => () => { a = (a + 0x6d2b79f5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const cv = (w, h) => Object.assign(document.createElement('canvas'), { width: w, height: h });
 const tex = (c, repeat) => { const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; if (repeat) t.wrapS = t.wrapT = THREE.RepeatWrapping; return t; };
@@ -349,8 +362,8 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
   // name tags for the man picked and the man nearest the ball, as the 2D view names them
   const tags = who ? [0, 1].map(() => { const d = document.createElement('div'); d.className = 'tag3d'; d.hidden = true; host.append(d); return d; }) : [];
 
-  let frames = null, meta = null, motion = null, menKey = null, raf = 0, lastCall = -1e9, lastDraw = performance.now(), settle = 0, tick = m.tick, sel = -1, fixed = null;
-  const gone = new Array(MEN).fill(false), hairOf = new Array(MEN).fill(LOOK.style), v = new THREE.Vector3(), dq = new THREE.Quaternion(), axis = new THREE.Vector3(), spin = new THREE.Vector3(), was = { x: 0, y: 0 };
+  let frames = null, meta = null, motion = null, menKey = null, raf = 0, lastCall = -1e9, lastDraw = performance.now(), settle = 0, tick = m.tick, sel = -1, fixed = null, walk = null;
+  const gone = new Array(MEN).fill(false), hairOf = new Array(MEN).fill(LOOK.style), v = new THREE.Vector3(), dq = new THREE.Quaternion(), axis = new THREE.Vector3(), spin = new THREE.Vector3(), was = { x: 0, y: 0 }, wo = {};
   const view = { mode: 'tv', pos: new THREE.Vector3(), at: new THREE.Vector3(), C: 42, ready: false, vPos: new THREE.Vector3(), vAt: new THREE.Vector3() };
   const want = { pos: new THREE.Vector3(), at: new THREE.Vector3(), C: 42 };
   // a critically damped spring toward `to` over about T seconds: the pan's speed carries from frame to frame, so a pass
@@ -396,6 +409,9 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
   function aim(k, snap, dt = 0) {
     // while a goal is celebrated the camera stays on the scorer, not on the ball waiting on the center spot
     const fc = !view.replay && motion.focus(motion.t), b = fc ? { x: fc.m.x, y: fc.m.y, z: 0, vx: 0, vy: 0 } : motion.ballAt, P = motion.parts, asp = cam.aspect, tall = asp < 1;
+    const ck = !view.replay && !fc ? motion.tape.corners.find((c) => motion.t >= c.a && motion.t < c.b) : null; // a corner about to be taken
+    // thin: a phone on its side (the 3D view is 844x284 at 844x390); cf: a corner these frames are set for
+    const thin = asp > 2.2, cf = ck && (tall || thin);
     let sx = 0, sy = 0, n = 0;
     for (let i = 0; i < 22; i++) {
       const o = i * PARTS * 12 + 9;
@@ -411,22 +427,45 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
       want.at.set(x, 0.35 * clamp(b.z, 0, 8), z);
       want.C = clamp(12 + 0.3 * Math.hypot(x - want.pos.x, z - want.pos.z), 20, 36) * (tall ? 0.75 : 1);
     } else if (view.mode === 'tv') {
-      // the gantry on the main stand: high on the halfway line, it slides a little along and zooms out on long balls
-      want.pos.set(0.55 * x, tall ? 27 : 22, tall ? 58 : 66);
+      // the gantry on the main stand: high on the halfway line, it slides a little along and zooms out on long balls.
+      // Upright on a phone higher (40 m, was 27): the frame is tall, and from 27 m its top reached 70 m past the far
+      // touchline, so the stand took 40-50% of it (5 Dec QA, 390x844)
+      want.pos.set(0.55 * x, tall ? 40 : 22, tall ? 58 : 66);
       want.at.set(x, 0.35 * clamp(b.z, 0, 8), z);
       // meters across at the ball: tighter on a phone held upright, so the men stay big enough to read
-      want.C = (tall ? 12 + 12 * asp : clamp(24 + 12 * asp, 32, 54)) * (1 + 0.2 * clamp((speed - 8) / 15, 0, 1)) * (fc ? 0.6 : 1); // in on a celebration
+      want.C = (tall ? 12 + 12 * asp : clamp(24 + 12 * asp, 32, 54)) * (1 + 0.2 * clamp((speed - 8) / 15, 0, 1)) * (fc && fc.i >= 0 ? 0.6 : 1); // in on a celebration
       // the lead on a pass and the men around it never take the ball out of the middle of the frame: on a phone held
       // upright the frame is 17 m across, and an 8 m lead put the ball on its edge (5 Dec QA)
       const off = 0.3 * want.C;
       want.at.x = clamp(x, b.x - 52.5 - off, b.x - 52.5 + off);
       want.pos.x = 0.55 * want.at.x;
+      // a corner on a phone held upright: the taker, the goal mouth and the box in one frame (5 Dec QA: the frame was the
+      // flag and the stand, the box off it)
+      if (ck && tall) {
+        const gx = ck.x > 52.5 ? 52.5 : -52.5;
+        want.at.set(gx * (ck.y < 34 ? 0.97 : 0.9), 0, 34 - (ck.y + 34) / 2); // a near flag is drawn wide of the box
+        want.pos.x = 0.55 * want.at.x;
+        want.C = 34;
+      }
+      // on its side the frame is short: the flag to the six-yard box is 43 m deep, so it is set halfway (5 Dec QA)
+      if (ck && thin) {
+        const gx = ck.x > 52.5 ? 52.5 : -52.5;
+        want.at.set(gx * 0.9, 0, ck.y < 34 ? 17 : -12);
+        want.pos.x = 0.55 * want.at.x;
+        want.C = 54;
+      }
       // play near this side tilts the camera only until the near touchline reaches the foot of the frame
       for (let k = 0; k < 3; k++) {
-        const dh = want.pos.z - want.at.z, dy = want.pos.y - want.at.y, half = Math.atan(want.C / 2 / Math.hypot(dh, dy) / asp);
-        const foot = want.pos.z - want.pos.y / Math.tan(Math.min(1.5, Math.atan2(dy, dh) + half));
+        const foot = want.pos.z - reach(want.pos, want.at, want.C, asp)[0];
         if (foot <= 35.5) break;
         want.at.z -= foot - 35.5;
+      }
+      // and on a phone, play on the far side only until the frame's top reaches the far boards: past them is the stand
+      // (5 Dec QA: 40-50% of the frame upright); a ball in the air beyond that is kept in by EDGE_UP
+      if ((tall || thin) && !ck) for (let k = 0; k < 8; k++) {
+        const top = want.pos.z - reach(want.pos, want.at, want.C, asp)[1];
+        if (top >= -40.5) break;
+        want.at.z += Math.min(4, 0.5 * (-40.5 - top));
       }
     } else {
       // tactical: high and steep, upright on a phone held upright (the end at x 0 at the bottom, as in 2D)
@@ -436,12 +475,42 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
       want.C = tall ? clamp(26 + 18 * asp, 36, 50) : clamp(34 + 24 * asp, 50, 80);
       // and it keeps the pitch's width in frame: it slides across only as far as the touchlines allow (a ball on the far
       // touchline put a third of the frame on the stands)
-      const s = Math.max(1, want.C / 53), m = Math.max(0, 34 - (tall ? want.C / 2 : (0.65 * want.C) / asp)), zc = clamp(z, -m, m);
+      const m = Math.max(0, 34 - (tall ? want.C / 2 : (0.65 * want.C) / asp)), zc = clamp(z, -m, m);
       // on a wide screen it slides along only as far as the goal lines allow, plus the boards (5 Dec QA: a ball near the
       // far goal put the stand behind it in a sixth of the frame)
-      const xc = tall ? x : clamp(x, -Math.max(0, 57.5 - want.C / 2), Math.max(0, 57.5 - want.C / 2));
-      if (tall) want.pos.set(xc - 29.2 * s, 45 * s, zc); else want.pos.set(xc, 45 * s, zc + 29.2 * s);
-      want.at.set(xc, 0, zc);
+      let xc = tall ? x : clamp(x, -Math.max(0, 57.5 - want.C / 2), Math.max(0, 57.5 - want.C / 2)), zt = zc;
+      // a corner upright on a phone: the taker, the goal mouth and the box across (5 Dec QA: the taker was cut off one
+      // edge and the goal off the other)
+      let s = Math.max(1, want.C / 53), lim = 60;
+      if (ck && tall) {
+        // the flag to the far side of the six-yard box is 43 m across, so the camera stands back 1.4 times and may show a
+        // strip of the stand behind the goal
+        want.C = 52;
+        s = 1.4;
+        lim = 66;
+        xc = ck.x > 52.5 ? 46 : -46;
+        zt = ck.y < 34 ? 12.5 : -12.5;
+      }
+      // on its side the frame is 27 m deep at 80 m across: at a corner it stands back to 100 m across and lower (36
+      // degrees, was 57), so the flag to the far side of the six-yard box is in one frame
+      if (ck && thin) {
+        want.C = 100;
+        s = want.C / 53;
+        xc = ck.x > 52.5 ? 22 : -22;
+        zt = ck.y < 34 ? 16 : -10;
+      }
+      // upright on a phone steeper (72 degrees, was 57): the frame is tall, and from 57 degrees its top reached 52 m
+      // ahead, so near an end a third of it was the stand behind the goal (5 Dec QA, 390x844). The look point slides
+      // along only until the frame's top or foot reaches the stand at that end.
+      if (tall) {
+        want.pos.set(xc - 16 * s, 50 * s, zt);
+        want.at.set(xc, 0, zt);
+        const [near, far] = reach(want.pos, want.at, want.C, asp), lo = -lim - (near - 16 * s), hi = lim - (far - 16 * s);
+        xc = lo <= hi ? clamp(xc, lo, hi) : (lo + hi) / 2;
+        want.pos.set(xc - 16 * s, 50 * s, zt);
+      } else if (ck && thin) want.pos.set(xc, 30 * s, zt + 42 * s);
+      else want.pos.set(xc, 45 * s, zt + 29.2 * s);
+      want.at.set(xc, 0, zt);
     }
     const tv = view.mode === 'tv' && !view.replay;
     if (snap || !view.ready || view.cut) {
@@ -464,7 +533,7 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
       // (EDGE of the half-width) pulls it along at once. 5 Dec QA, phone held upright, TV, highlights speed: the
       // ball was off the screen 18% of the time through the chances, the camera running 0.6 s behind a frame 20 m
       // across
-      if (view.mode === 'tv' && !view.replay && !fc) {
+      if (view.mode === 'tv' && !view.replay && !fc && !cf) {
         cam.updateProjectionMatrix();
         cam.updateMatrixWorld();
         v.set(b.x - 52.5, b.z, 34 - b.y).project(cam);
@@ -480,6 +549,32 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
           cam.position.copy(view.pos);
           cam.lookAt(view.at);
         }
+        // on a phone, a ball past EDGE_UP of the half-height tilts the camera toward it (a ball in the air is drawn
+        // beyond the grass under it, so the tilt is found in steps)
+        for (let k = 0; (tall || thin) && k < 3; k++) {
+          cam.updateMatrixWorld();
+          v.set(b.x - 52.5, b.z, 34 - b.y).project(cam);
+          const up = Math.abs(v.y) - EDGE_UP;
+          if (up <= 0 || v.z >= 1) break;
+          view.at.z -= Math.sign(v.y) * Math.max(2, Math.abs(34 - b.y - view.at.z) * (up / Math.abs(v.y))); // the top is the far side
+          view.vAt.z = -b.vy;
+          cam.lookAt(view.at);
+        }
+      }
+      // tactical eases after the ball over 0.6 s, so a long ball left the frame: 5 Dec QA, phone held upright, the ball
+      // was off it in 2.9-9.8% of the fast-ball frames. A ball past EDGE_TOP of the half-width or half-height pulls the
+      // camera along the ground toward it, either way.
+      if (view.mode === 'top' && !view.replay && !fc && !cf) {
+        cam.updateProjectionMatrix();
+        cam.updateMatrixWorld();
+        v.set(b.x - 52.5, b.z, 34 - b.y).project(cam);
+        const n = Math.max(Math.abs(v.x), Math.abs(v.y)), over = n - EDGE_TOP;
+        if (over > 0 && v.z < 1) {
+          const f = over / n, sx = (b.x - 52.5 - view.at.x) * f, sz = (34 - b.y - view.at.z) * f;
+          view.at.x += sx; view.at.z += sz; view.pos.x += sx; view.pos.z += sz;
+          cam.position.copy(view.pos);
+          cam.lookAt(view.at);
+        }
       }
     }
     cam.updateProjectionMatrix();
@@ -490,7 +585,8 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
     lastDraw = c0;
     if (m.frames !== frames) { frames = m.frames; meta = m.meta; motion = null; menKey = null; } // played again from an order
     refresh();
-    const t = tick / meta.hz, t0 = motion.t, dtGame = t0 === null ? 0 : Math.max(0, t - t0);
+    // half-time: the men walk off (Tape.man), on a clock of their own past the tape's end
+    const t = walk === null ? tick / meta.hz : motion.tape.iv + walk, t0 = motion.t, dtGame = t0 === null ? 0 : Math.max(0, t - t0);
     let snap = false;
     if (t0 === null || t < t0 || t - t0 > 1.5) {
       motion.update(t, t0 === null ? 0 : t - t0);
@@ -500,6 +596,7 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
       const n = Math.ceil((t - t0) / 0.1 - 1e-9);
       for (let k = 1; k <= n; k++) motion.update(t0 + ((t - t0) * k) / n, (t - t0) / n);
     }
+    if (walk !== null) for (let i = 0; i < MEN; i++) if (motion.tape.man(i, t, wo).off) gone[i] = true;
     const b = motion.ballAt, P = motion.parts, fc = !view.replay && motion.focus(t);
     // the ball put back on the spot is a cut, unless the camera is on a celebration; when that ends far from the ball, cut
     if (Math.hypot(b.x - was.x, b.y - was.y) > 25 && !fc) snap = true;
@@ -622,7 +719,10 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
   const api = {
     canvas,
     get mode() { return view.mode; },
-    frame(at, picked = -1) { tick = at; sel = picked; lastCall = performance.now(); settle = 90; draw(); },
+    /** For checks: the camera as drawn. */
+    get camera() { return cam; },
+    /** walk: seconds into half-time (the men walk off), or null. */
+    frame(at, picked = -1, w = null) { tick = at; sel = picked; walk = w; lastCall = performance.now(); settle = 90; draw(); },
     resize,
     cycle() { view.mode = view.mode === 'tv' ? 'top' : 'tv'; view.cut = true; settle = 120; return view.mode; },
     /** The replay camera for the goal at this tick (behind the goal the ball went in), or null to go back. */

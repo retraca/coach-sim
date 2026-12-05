@@ -66,9 +66,38 @@ export function sample(m, tick) {
   return { men, ball: { x: mix(66), y: mix(67), z: mix(68) } };
 }
 
-export function draw(g, o, m, tick, { who, selected = -1, off = () => false, names = true }) {
+/** Half-time, w s after the whistle: the engine's frame at the half tick already holds the second half's kick-off,
+ * so the men are drawn leaving from where the whistle found them (frame k, the last of the first half) for the
+ * tunnel by the near touchline at halfway: each stands a beat (0.5-2 s), then walks at 1.3-1.7 m/s, the two teams
+ * either side of the tunnel (E, broadcast footage). Men 22-24 are the officials (O: their frames, 9 values a
+ * frame), off last. Gives position, velocity, facing (radians) and off: down the tunnel, not drawn. */
+export function walkOff(F, k, i, w, o = {}, O = null) {
+  const ref = i >= 22, p = ref ? k * 9 + (i - 22) * 3 : k * STRIDE + i * 3, A = ref ? O : F;
+  const x0 = A[p] / 100, y0 = A[p + 1] / 100, h1 = (i * 0.618034) % 1, h2 = (i * 0.414214 + 0.3) % 1;
+  const side = ref ? 0 : i < 11 ? -1 : 1, beat = ref ? 3 : 0.5 + 1.5 * h1, v = 1.3 + 0.4 * h2;
+  const gx = 52.5 + side * 1.2 + Math.max(-6, Math.min(6, (x0 - 52.5) * 0.15)), tx = 52.5 + side * 0.9, ty = -3.2;
+  const L1 = Math.hypot(gx - x0, y0), L2 = Math.hypot(tx - gx, ty);
+  // he eases into the walk over about 0.4 s
+  const u = Math.max(0, w - beat), s = v * (u - 0.4 * (1 - Math.exp(-u / 0.4))), sp = v * (1 - Math.exp(-u / 0.4));
+  let dx, dy, a;
+  if (s < L1) { dx = (gx - x0) / (L1 || 1); dy = -y0 / (L1 || 1); a = s; o.x = x0 + dx * a; o.y = y0 + dy * a; }
+  else { dx = (tx - gx) / (L2 || 1); dy = ty / (L2 || 1); a = Math.min(s - L1, L2); o.x = gx + dx * a; o.y = dy * a; }
+  o.vx = s < L1 + L2 ? dx * sp : 0; o.vy = s < L1 + L2 ? dy * sp : 0;
+  o.f = u > 0 ? Math.atan2(dy, dx) : (A[p + 2] * Math.PI) / 180;
+  o.off = s >= L1 + L2;
+  return o;
+}
+/** Positions w s into half-time (see walkOff): the ball lies where it was when the whistle went. */
+export function halfTime(m, w) {
+  const k = Math.round(m.meta.half_tick / m.meta.frame_every) - 1, F = m.frames, b = k * STRIDE + 66;
+  const men = [];
+  for (let i = 0; i < 22; i++) { const q = walkOff(F, k, i, w); men.push({ x: q.x, y: q.y, face: (q.f * 180) / Math.PI, off: q.off }); }
+  return { men, ball: { x: F[b] / 100, y: F[b + 1] / 100, z: (F[b + 2] / 100) * Math.max(0, 1 - w / 0.4) ** 2 } };
+}
+
+export function draw(g, o, m, tick, { who, selected = -1, off: gone = () => false, names = true, walk = null }) {
   field(g, o);
-  const S = sample(m, tick);
+  const S = walk === null ? sample(m, tick) : halfTime(m, walk), off = (i) => gone(i) || !!S.men[i].off;
   // discs stay big enough to read and to tap on a phone (21 css px across at least)
   const r = Math.max(10.5 * o.dpr, 1.15 * o.s);
   // on a small pitch only the man nearest the ball is named
@@ -76,7 +105,7 @@ export function draw(g, o, m, tick, { who, selected = -1, off = () => false, nam
   const labels = [];
   // ball trail
   g.lineCap = 'round';
-  for (let k = 10; k > 0; k--) {
+  for (let k = 10; k > 0 && walk === null; k--) {
     const a = sample(m, tick - k * 3).ball, b = sample(m, tick - (k - 1) * 3).ball;
     if (Math.hypot(a.x - b.x, a.y - b.y) > 5) continue;
     g.strokeStyle = `rgba(255,255,255,${0.3 * (1 - k / 11)})`;
@@ -136,11 +165,11 @@ export function draw(g, o, m, tick, { who, selected = -1, off = () => false, nam
 }
 
 /** The man nearest a canvas point, or -1. */
-export function pick(o, m, tick, x, y, off) {
+export function pick(o, m, tick, x, y, off, walk = null) {
   let best = -1, bd = (Math.max(16 * o.dpr, 2.2 * o.s)) ** 2;
-  sample(m, tick).men.forEach((p, i) => {
+  (walk === null ? sample(m, tick) : halfTime(m, walk)).men.forEach((p, i) => {
     const d = (X(o, p.x, p.y) - x) ** 2 + (Y(o, p.x, p.y) - y) ** 2;
-    if (!off(i) && d < bd) { bd = d; best = i; }
+    if (!off(i) && !p.off && d < bd) { bd = d; best = i; }
   });
   return best;
 }

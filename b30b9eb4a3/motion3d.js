@@ -1,7 +1,7 @@
 // The 3D match's motion: the tape's men and ball turned into poses each frame. Plain math with no three.js, so
 // node can check it (apps/web/check3d.mjs): a planted foot stays put, the ball lands on the grass between frames
 // and meets the kicker's foot. Tape space: meters, x 0-105 along the pitch, y 0-68 across, z up.
-import { STRIDE } from './pitch.js';
+import { STRIDE, walkOff } from './pitch.js';
 
 const G = 9.81, EPS = 0.005;
 const clamp = (v, a, b) => (v < a ? a : v > b ? b : v);
@@ -80,6 +80,10 @@ export class Tape {
     this.fitBall();
     this.celebrations();
     this.officials();
+    // half-time, drawn on a clock of its own past the tape's end (see `man`): the frame at the half tick already holds
+    // the second half's kick-off, so the men walk off from the last frame of the first half instead
+    this.iv = (this.n + 100) * this.dt;
+    this.hk = clamp(Math.round((meta.half_tick || 0) / meta.frame_every) - 1, 0, this.n - 1);
   }
   /** The referee and his two assistants (places 22-24), whom the engine does not play: paths worked out from the tape
    * the way officials follow play under the diagonal system. The referee reads play (the ball over about a second),
@@ -120,6 +124,21 @@ export class Tape {
       return (Math.atan2(fy, fx) * 180) / Math.PI;
     };
     const put = (k, j, o, f) => { O[k * 9 + j * 3] = o.x * 100; O[k * 9 + j * 3 + 1] = o.y * 100; O[k * 9 + j * 3 + 2] = f; };
+    // set pieces: from the whistle until a second after the kick he takes his place for it, the ball where the
+    // restart is taken (5 Dec QA: trailing play, he stood by the corner flag next to the taker)
+    const KN = (s) => meta.kinds.indexOf(s), kCorner = KN('out: corner'), kFoul = KN('foul'), kTaken = KN('restart taken');
+    const stopK = new Set(['out: throw-in', 'out: goal kick', 'out: corner', 'foul', 'offside'].map(KN)), sets = [];
+    let stop = null, si = 0;
+    for (const e of meta.events) {
+      if (stopK.has(e[1])) stop = e;
+      else if (e[1] === kTaken && stop) {
+        const kt = clamp(Math.round(e[0] / fe), 0, n - 1);
+        if (stop[1] === kCorner || stop[1] === kFoul) sets.push({ k0: stop[0] / fe, k1: kt + 1 / dt, corner: stop[1] === kCorner, x: F[kt * STRIDE + 66] / 100, y: F[kt * STRIDE + 67] / 100 });
+        stop = null;
+      }
+    }
+    // for the camera (match3d `aim`): each corner from 4 s before the kick, the ball on the flag, to half a second after
+    this.corners = sets.filter((s) => s.corner).map((s) => ({ a: Math.max(s.k0 * dt + 1, s.k1 * dt - 5), b: s.k1 * dt - 0.5, x: s.x, y: s.y }));
     for (let k = 0; k < n; k++) {
       const b = k * STRIDE, bx = F[b + 66] / 100, by = F[b + 67] / 100, snap = k === 0 || k === half;
       const L = half >= 0 && k >= half ? 11 - first : first, Rt = 11 - L, on = (i) => !(out.get(i) <= k);
@@ -139,6 +158,23 @@ export class Tape {
       if (R.s !== R.d && R.s !== -R.d) R.s = R.d;
       if (R.s === R.d && (yd > 66 || yd < 2)) R.s = -R.d; else if (R.s !== R.d && yd < 62 && yd > 6) R.s = R.d;
       let tx = clamp(play.x + clamp((52.5 - play.x) * 0.3, -12, 12), 3, 102), ty = clamp(play.y + 12 * R.s, 3, 65);
+      while (si < sets.length && sets[si].k1 < k) si++;
+      const sp = si < sets.length && k >= sets[si].k0 ? sets[si] : null;
+      if (sp) {
+        const gx = sp.x > 52.5 ? 105 : 0, toGoal = Math.hypot(gx - sp.x, 34 - sp.y);
+        if (sp.corner) {
+          // a corner: by the edge of the penalty area on the far side, on his diagonal, watching the box (IFAB
+          // guidance for referees: about 16-18 m out, the far side of the area)
+          tx = gx ? gx - 17 : 17; ty = sp.y < 34 ? 44 : 24;
+        } else if (toGoal < 35) {
+          // a free kick in range: about 12 m from the ball, off its line to the goal, toward the goal so he sees the
+          // wall and the box
+          const ux = (gx - sp.x) / toGoal, uy = (34 - sp.y) / toGoal, al = clamp(toGoal * 0.4, 0, 8), sd = Math.sqrt(144 - al * al);
+          const a = [sp.x + ux * al - uy * sd, sp.y + uy * al + ux * sd], c = [sp.x + ux * al + uy * sd, sp.y + uy * al - ux * sd];
+          const pick = Math.abs(a[1] - 34) + Math.max(0, Math.abs(a[0] - 52.5) - 50) * 3 < Math.abs(c[1] - 34) + Math.max(0, Math.abs(c[0] - 52.5) - 50) * 3 ? a : c;
+          tx = clamp(pick[0], 2, 103); ty = clamp(pick[1], 2, 66);
+        }
+      }
       // and not on top of a man
       for (let i = 0; i < 22; i++) {
         if (!on(i)) continue;
@@ -154,10 +190,19 @@ export class Tape {
   }
   /** Man i at time t (s) as drawn: the tape, or his part in a goal's celebration (see `celebrations`). */
   man(i, t, o = {}) {
+    if (t >= this.iv) { o.off = false; return walkOff(this.F, this.hk, i, t - this.iv, o, this.O); } // half-time
     for (const c of this.cel) {
       const k = t >= c.g && t < c.last ? c.who.indexOf(i) : -1;
       if (k < 0 || t > c.end[k]) continue;
-      const P = c.path[k], u = (t - c.g) / CEL_H, a = Math.min(Math.floor(u), c.n - 2), s = u - a, A = a * 3, B = A + 3;
+      // path sample s is written after the step from g + s H, so it holds g + (s + 1) H; before the first sample he
+      // runs on from the tape at the goal (5 Dec: read as g + s H, the scorer jumped 0.5-0.9 m as the ball went in)
+      const P = c.path[k], u = (t - c.g) / CEL_H - 1;
+      if (u < 0) {
+        const r = this.raw(i, c.g, {}), w = u + 1;
+        o.x = lerp(r.x, P[0], w); o.y = lerp(r.y, P[1], w); o.vx = (P[0] - r.x) / CEL_H; o.vy = (P[1] - r.y) / CEL_H; o.f = r.f + wrap(P[2] - r.f) * w;
+        return o;
+      }
+      const a = Math.min(Math.floor(u), c.n - 2), s = u - a, A = a * 3, B = A + 3;
       o.x = lerp(P[A], P[B], s); o.y = lerp(P[A + 1], P[B + 1], s);
       o.vx = (P[B] - P[A]) / CEL_H; o.vy = (P[B + 1] - P[A + 1]) / CEL_H; o.f = P[A + 2] + wrap(P[B + 2] - P[A + 2]) * s;
       // the last second eases back onto the tape, so the hand-over moves him by nothing
@@ -395,6 +440,12 @@ export class Tape {
   }
   /** The ball at time t (s): position and velocity. */
   ball(t, o = {}) {
+    if (t >= this.iv) {
+      // half-time: the ball drops where the whistle found it and lies there
+      const b = this.hk * STRIDE + 66, w = Math.max(0, 1 - (t - this.iv) / 0.4) ** 2;
+      o.x = this.F[b] / 100; o.y = this.F[b + 1] / 100; o.z = (this.F[b + 2] / 100) * w; o.vx = o.vy = o.vz = 0; o.jump = false;
+      return o;
+    }
     const { T, X, Y, Z, VI, VO, J } = this.k, last = T.length - 1;
     t = clamp(t, 0, T[last]);
     let lo = 0, hi = last;
@@ -508,11 +559,13 @@ export class Motion {
       if (stop === kThrow && e[2] >= 0 && e[2] < 22) thrown[e[2]].push(T.when(e));
       stop = -1;
     }
+    // the beaten keepers first: a penalty's flight (`pens`) is the ball its kick meets
+    this.beaten(legs, arms, new Set([...kick, ...touch, kHead, kSave]));
     const q = {}, m = {}, q2 = {};
     for (const e of meta.events) {
       const [tick, kind, i, , , , other] = e, t0 = T.when(e);
       if (i < 0 || i > 21) continue;
-      T.ball(t0, q); T.man(i, t0, m);
+      this.flight(t0, q); T.man(i, t0, m);
       const far = Math.hypot(q.x - m.x, q.y - m.y), throwing = thrown[i].some((x) => Math.abs(x - t0) < 0.35);
       if (kind === kRestart && throwing) { arms[i].push({ k: 'throw', a: t0 - 1.0, t0, b: t0 + 0.45 }); continue; }
       // a keeper meets a high ball in his box with his hands: he catches or punches it, never heads it
@@ -522,7 +575,7 @@ export class Motion {
         // the engine heads a ball from 1.6 m up and meets a lower one with his chest or thigh (world.rs reach)
         if (q.z > 1.5 || kind === kHead) { legs[i].push(this.head(i, t0, q, m)); continue; }
         if (q.z > 0.75) continue; // chest and thigh control: not drawn yet
-        T.ball(t0 + 0.06, q2);
+        this.flight(t0 + 0.06, q2);
         const speed = Math.hypot(q2.vx, q2.vy);
         const pow = touch.has(kind) ? 0.25 : kind === kShot || kind === kClear ? 1 : kind === kCross ? 0.9 : kind === kKickoff ? 0.4 : clamp((speed - 8) / 14, 0.35, 1);
         legs[i].push(this.kick(i, t0, q, m, q2, pow, touch.has(kind) ? 'touch' : 'kick'));
@@ -570,8 +623,93 @@ export class Motion {
     // a goal's huddle: arms round each other from when each man gets there (see Tape.celebrations)
     for (const c of T.cel) c.who.forEach((i, k) => { if (c.hug[k]) arms[i].push({ k: 'hug', a: c.hug[k][0], t0: c.hug[k][0], b: c.hug[k][1] }); });
     this.arms = arms.map((L) => L.sort((a, b) => a.a - b.a));
-    // the goal's ball rests in the net for a moment instead of jumping to the center
-    this.nets = meta.events.filter((e) => e[1] === kGoal || e[1] === K('own goal')).map((e) => T.when(e));
+  }
+  /** The beaten keeper at each goal, which the engine does not play (5 Dec QA: he stood upright 4 m off his line as
+   * every goal went in). From the last touch before the goal he sets, then goes for the ball as it passes him: a dive
+   * at a ball wide of him (reaching for its way, short of it when it is out of reach, and late when far), down on his
+   * side for a low one at him, his hands up for a high one; he moves no sooner than 0.25 s after the strike (a
+   * keeper's reaction time is about 0.2 s, E). A penalty's shot and goal share a tick and the tape never has the ball
+   * fly: it is drawn flying from the spot to a place in the goal (`pens`), and the keeper guesses a side as it is
+   * struck, right about half the time. Also sets `nets`: the goal's ball rests in the net instead of jumping to the
+   * center. */
+  beaten(legs, arms, strikes) {
+    const T = this.tape, meta = T.meta, ev = meta.events, K = (n) => meta.kinds.indexOf(n), kGoal = K('goal'), kOwn = K('own goal'), kShot = K('shot');
+    this.pens = [];
+    this.nets = [];
+    const goals = ev.filter((e) => e[1] === kGoal || e[1] === kOwn);
+    for (const e of goals) {
+      const tg = T.when(e), gk = (1 - e[3]) * 11, j = ev.indexOf(e);
+      let st = null;
+      for (let z = j - 1; z >= 0 && ev[z][0] >= e[0] - 3 * meta.hz; z--) if (strikes.has(ev[z][1]) && ev[z][2] >= 0 && ev[z][2] < 22) { st = ev[z]; break; }
+      const ts = st ? T.when(st) : tg - 0.5, gx = e[4] > 5250 ? 105 : 0, o = T.ball(ts, {});
+      let h = (e[0] * 2654435761) >>> 0;
+      const rnd = () => { h = Math.imul(h ^ (h >>> 15), 2246822507); h = Math.imul(h ^ (h >>> 13), 3266489909); h ^= h >>> 16; return (h >>> 0) / 4294967296; };
+      if (st && st[1] === kShot && st[0] === e[0]) {
+        // a penalty: 0.4-0.5 s to the line (25 m/s over 11 m), placed 1.2-3.4 m off the middle, 0.15-2 m up
+        // (the tape has the ball on the spot, then cuts to the goal mouth half a frame before the kick)
+        o.x = st[4] / 100; o.y = st[5] / 100; o.z = 0;
+        const sgn = rnd() < 0.5 ? -1 : 1, to = [gx, 34 + sgn * (1.2 + 2.2 * rnd()), 0.15 + 1.85 * rnd()], dur = 0.4 + 0.1 * rnd();
+        this.pens.push({ ts, dur, from: [o.x, o.y, o.z], to });
+        this.nets.push(ts + dur + 0.12);
+        const k = T.man(gk, ts, {}), yaw = Math.atan2(o.y - k.y, o.x - k.x), right = rnd() < 0.5;
+        const gy = right ? to[1] : 34 - sgn * (1.5 + 1.5 * rnd()), lat = (gy - k.y) * Math.cos(yaw);
+        if (Math.abs(lat) < 0.75) arms[gk].push({ k: 'catch', a: ts, t0: ts + dur, b: ts + dur + 0.35, q: [...to], keep: false });
+        else legs[gk].push({ k: 'dive', a: ts - 0.1, t0: ts + 0.25, b: ts + 2.1, q: [k.x, gy, right ? to[2] : 0.6], side: Math.sign(lat), lat: Math.abs(lat), yaw });
+        continue;
+      }
+      this.nets.push(tg);
+      if (!st) continue;
+      // the ball's way past him: from the strike until it passes him (along the way he faces, to the strike) or
+      // crosses the line
+      const k = T.man(gk, ts, {}), yaw = Math.atan2(o.y - k.y, o.x - k.x), fx = Math.cos(yaw), fy = Math.sin(yaw), b = {}, m = {};
+      let tc = null, tl = null, q = null;
+      for (let t = ts; t < tg + 0.6 && tl === null; t += 1 / 60) {
+        this.drawn(t, b); T.man(gk, t, m);
+        if (tc === null && (b.x - m.x) * fx + (b.y - m.y) * fy <= 0) { tc = t; q = { ...b, kx: m.x, ky: m.y }; }
+        if (gx ? b.x > 105 : b.x < 0) tl = t;
+      }
+      tl ??= tg;
+      if (tc === null || tc > tl) { tc = tl; this.drawn(tl, b); T.man(gk, tl, m); q = { ...b, kx: m.x, ky: m.y }; }
+      // within 3 m of his line he dives along it rather than square to a shooter at an angle, and his hands go no
+      // further than the line: across his facing, a dive from 1 m out went 0.2-0.8 m into the net (5 Dec)
+      const out = gx ? Math.PI : 0, near = clamp((Math.abs(gx - q.kx) - 1) / 2, 0, 1), yd = out + wrap(yaw - out) * near, dx = Math.cos(yd), dy = Math.sin(yd);
+      const lat = -(q.x - q.kx) * dy + (q.y - q.ky) * dx, far = Math.abs(lat) > 3;
+      q.x = gx ? Math.min(q.x, gx - 0.3) : Math.max(q.x, 0.3);
+      const t0 = Math.min(Math.max(tc + (far ? 0.08 : 0), ts + 0.25), tl + 0.1);
+      if (Math.abs(lat) >= 0.75) legs[gk].push({ k: 'dive', a: t0 - 0.35, t0, b: t0 + 1.8, q: [q.x, q.y, q.z], side: Math.sign(lat), lat: Math.abs(lat), yaw: yd });
+      else if (q.z < 0.5) legs[gk].push({ k: 'dive', a: t0 - 0.35, t0, b: t0 + 1.6, q: [q.x, q.y, q.z], side: rnd() < 0.5 ? -1 : 1, lat: 1, yaw: yd });
+      else arms[gk].push({ k: 'catch', a: t0 - 0.3, t0, b: t0 + 0.35, q: [q.x, q.y, q.z], keep: false });
+    }
+  }
+  /** The ball as drawn, before any hands: a penalty's flight, its rest in the net after a goal, else the tape. */
+  drawn(t, o = {}) {
+    this.flight(t, o);
+    for (const g of this.nets) if (t >= g - 0.12 && t <= g + 3) { this.inNet_(g, t, o); break; }
+    return o;
+  }
+  /** The tape's ball, or a penalty in flight from the spot (see `beaten`). */
+  flight(t, o = {}) {
+    for (const p of this.pens) {
+      const s = Math.max(0, (t - p.ts) / p.dur);
+      if (t < p.ts - 0.2 || s > 1) continue;
+      const [x0, y0, z0] = p.from, [x1, y1, z1] = p.to, arc = 0.25;
+      o.x = lerp(x0, x1, s); o.y = lerp(y0, y1, s); o.z = lerp(z0, z1, s) + 4 * arc * s * (1 - s);
+      o.vx = (x1 - x0) / p.dur; o.vy = (y1 - y0) / p.dur; o.vz = (z1 - z0 + 4 * arc * (1 - 2 * s)) / p.dur; o.jump = false;
+      return o;
+    }
+    return this.tape.ball(t, o);
+  }
+  /** A goal's ball at t, within 3 s of the goal at g: it carries on into the net from where it was just before. */
+  inNet_(g, t, o) {
+    // from a moment before the goal's tick: the tape may already have the ball back on the spot
+    const q = this.flight(g - 0.12, {}), d = t - g + 0.12, slow = (1 - Math.exp(-5 * d)) / 5;
+    // the net stops it behind the line; in front of the line it just flies on
+    const gx = q.x < 52.5 ? 0 : 105, depth = 1.8, x = q.x + q.vx * slow, past = gx ? x > gx : x < 0;
+    o.x = gx ? Math.min(x, gx + depth) : Math.max(x, -depth);
+    o.y = past ? clamp(q.y + q.vy * slow, 30.5, 37.5) : q.y + q.vy * slow;
+    o.z = clamp(q.z + q.vz * slow - (G / 2) * d * d, 0, past ? 2.3 : 9);
+    o.vx = o.vy = o.vz = 0; o.jump = false;
+    return o;
   }
   kick(i, t0, q, m, q2, pow, k) {
     const ux0 = q2.vx, uy0 = q2.vy, ul = Math.hypot(ux0, uy0) || 1;
@@ -593,13 +731,24 @@ export class Motion {
     const zc = q.z + 0.11, far = Math.hypot(q.x - m.x, q.y - m.y) > 0.5 && zc + 0.05 - top > -0.15;
     const J = clamp(Math.max(zc + 0.05 - top, far ? 0.15 : 0), 0, 0.72), Tu = Math.sqrt((2 * Math.max(J, 0.02)) / G);
     const e = zc - (top + J - 0.05), R = 0.1 + 0.11 * b.k, back = Math.sqrt(Math.max(R * R - e * e, 0.0025)); // forehead to ball
-    return { k: 'head', a: t0 - Tu - 0.18, t0, b: t0 + Tu + 0.2, q: [q.x, q.y, q.z], J, Tu, back, yaw: null };
+    // the hips come back under him over 0.3-0.5 s (5 Dec: over 0.15-0.3 s, a man who leant 1 m for a header moved
+    // 0.5-0.6 m in a frame on the way back)
+    return { k: 'head', a: t0 - Tu - 0.18, t0, b: t0 + Tu + 0.4, q: [q.x, q.y, q.z], J, Tu, back, yaw: null };
   }
 
   /** What the camera and the name tag follow instead of the ball while a goal is celebrated: the scorer, from just
    * after the ball hits the net until the huddle breaks up (the ball sits on the center spot by then). */
   focus(t) {
     for (const c of this.tape.cel) if (t >= c.g + 0.8 && t < c.hold + 1) return { i: c.who[0], m: this.tape.man(c.who[0], t, this.tmpF || (this.tmpF = {})) };
+    if (t >= this.tape.iv) {
+      // half-time: the men still walking off, not the ball (i -1: nobody named, no close-up)
+      const m = this.tmpF || (this.tmpF = {}), q = {};
+      let x = 0, y = 0, n = 0;
+      for (let i = 0; i < 22; i++) { this.tape.man(i, t, q); if (!q.off) { x += q.x; y += q.y; n++; } }
+      if (!n) { x = 52.5; y = 0; n = 1; }
+      Object.assign(m, { x: x / n, y: y / n, vx: 0, vy: 0, f: 0 });
+      return { i: -1, m };
+    }
     return null;
   }
   /** Move everything to time t (s); dt is the game time since the last call. */
@@ -803,7 +952,10 @@ export class Motion {
         px += ox * w; py += oy * w;
       } else { px += A.off[0] * w; py += A.off[1] * w; }
       if (k === 'slide' || k === 'fall' || k === 'dive') {
-        wBody = k === 'slide' ? env(t, A.a, A.t0 - 0.02, A.t0 + 0.9, A.b) : k === 'fall' ? env(t, A.a, A.t0 + 0.45, A.t0 + 1.7, A.b) : env(t, A.t0 - 0.2, A.t0, A.t0 + 1.1, A.b);
+        // up off the grass over at least 0.35 s, also when the next one-shot cuts this one short (5 Dec: a slide cut
+        // by the pass after it threw the hips 0.7 m up in a frame)
+        const up = (c, d) => Math.max(c, Math.min(d, A.b - 0.35));
+        wBody = k === 'slide' ? env(t, A.a, A.t0 - 0.02, up(A.t0 - 0.02, A.t0 + 0.9), A.b) : k === 'fall' ? env(t, A.a, A.t0 + 0.45, A.t0 + 1.7, A.b) : env(t, A.t0 - 0.2, A.t0, up(A.t0, A.t0 + 1.1), A.b);
         yaw = A.yaw + wrap(s.yaw - A.yaw) * (1 - wBody);
       }
     }
@@ -819,11 +971,19 @@ export class Motion {
     if (k === 'fall') { hp = lerp(hp, 0.16 * b.k, wBody); pitchB = 1.42 * wBody; }
     if (k === 'dive') {
       const up = env(t, A.t0 - 0.2, A.t0 - 0.02, A.t0, A.t0 + 0.42), hd = clamp(A.q[2] * 0.55 + 0.35, 0.3, 1.25);
-      const shift = Math.min(Math.max(A.lat - 1.0, 0), 1.4) * ease((t - A.t0 + 0.2) / 0.2);
+      // across to the ball, and back under him as he gets up (5 Dec: kept to the end, the hips jumped back up to
+      // 1.4 m in a frame)
+      const shift = Math.min(Math.max(A.lat - 1.0, 0), 1.4) * ease((t - A.t0 + 0.2) / 0.2) * (1 - ease((t - A.b + 0.7) / 0.7));
       px += -F[1] * A.side * shift; py += F[0] * A.side * shift;
       hp = lerp(lerp(hp, 0.2 * b.k, wBody), hd, up * wBody);
       hp -= 0.1 * env(t, A.a, A.t0 - 0.25, A.t0 - 0.22, A.t0 - 0.15);
       rollB = -A.side * 1.35 * wBody;
+    }
+    if (s.i % 11 === 0) {
+      // a keeper stays out of his goal's frame and net: the tape walks him along the line and through a post after a
+      // goal (5 Dec: 4 of 36 goals had him 0.1-0.6 m into the net or the post), and a dive needs more room
+      const gx = px < 52.5 ? 0 : 105, dir = gx ? -1 : 1, room = 0.3 + 0.55 * wBody, off = Math.abs(py - 34);
+      if (off < 3.66 + room) px = gx + dir * Math.max((px - gx) * dir, room * Math.sqrt(1 - clamp((off - 3.66) / room, 0, 1) ** 2));
     }
     // a low ball: he stoops for it, knees bent and chest over it, and straightens as he gathers it
     if (Up && Up.k === 'catch' && !wBody) {
@@ -841,7 +1001,7 @@ export class Motion {
       if (rl) { u = rot(u, f, rl); l = cross(u, f); }
       return { f, l, u };
     };
-    const pf = frame(yaw + twist, pitchB, rollB), cf = frame(yaw - 0.6 * twist, pitchB + lean, rollB + roll);
+    const pf = frame(yaw + twist, pitchB, rollB), cf = frame(yaw - 0.6 * twist, pitchB + lean, roll); // roll holds rollB already (5 Dec: added twice, a diving keeper's chest turned 155 degrees and his head went 0.36 m into the grass)
     // planted feet within reach of the hips: the hips come down rather than a foot sliding
     const hp0 = hp;
     for (let f = 0; f < 2; f++) {
@@ -851,7 +1011,13 @@ export class Motion {
       const q = r * r - (ft.o[0] - hx) ** 2 - (ft.o[1] - hy) ** 2;
       const need = q > 0 ? ft.o[2] + Math.sqrt(q) - dz - pf.l[2] * side * b.hipW : -1;
       if (need < 0.8 * b.hipH && !s.feet[f].own && s.feet[f].st === 0 && !wBody) { this.liftNow(s, f, t); feet[f] = this.footPose(s, f, t, A, px, py, F, Lf); }
-      else if (need > 0) hp = Math.min(hp, need);
+      else if (s.feet[f].own && !wBody) {
+        // a kick's standing foot: the hips give at most 12 cm over the kick, easing in and out with it (5 Dec: taken
+        // all the way down to the foot, they sank up to 0.5 m in a frame and sprang back up when it went out of reach,
+        // 1260 drops over 0.3 m in 1/30 s a match)
+        const lo = hp0 - 0.12 * b.k * (A ? env(t, A.a, A.t0 - 0.05, A.t0 + 0.12, A.b) : 0);
+        hp = Math.min(hp, need > 0 ? Math.max(need, lo) : lo);
+      } else if (need > 0) hp = Math.min(hp, need);
     }
     s.drop = hp0 - hp;
     const P = [px, py, hp + dz];
@@ -1015,7 +1181,7 @@ export class Motion {
       }
     }
     if (!Up || wBody > 0.5) return;
-    const u = Up.k, ball = this.tape.ball(t, this.tmpB || (this.tmpB = {}));
+    const u = Up.k, ball = this.drawn(t, this.tmpB || (this.tmpB = {}));
     if (u === 'catch') {
       // to the ball; then a kept ball comes up to his chest over 0.3 s, and a parry's hands stay where they met it
       const met = [Up.q[0], Up.q[1], Up.q[2] + 0.11];
@@ -1048,7 +1214,7 @@ export class Motion {
 
   /** The ball as drawn: the fit, held in a keeper's or thrower's hands, or resting in the net after a goal. */
   stepBall(t) {
-    const o = this.tape.ball(t, this.ballAt);
+    const o = this.flight(t, this.ballAt);
     o.held = false;
     for (const s of this.st) {
       const U = this.arms[s.i], Up = s.ui < U.length && U[s.ui].a <= t ? U[s.ui] : null;
@@ -1066,17 +1232,9 @@ export class Motion {
     }
     let net = false;
     for (const g of this.nets) {
-      // from a moment before the goal's tick: the tape may already have the ball back on the spot
       if (t < g - 0.12 || t > g + 3) continue;
       net = true;
-      // carry on into the net from where the ball was just before it was put back on the spot
-      const q = this.tape.ball(g - 0.12, {}), d = t - g + 0.12, slow = (1 - Math.exp(-5 * d)) / 5;
-      // the net stops it behind the line; in front of the line it just flies on
-      const gx = q.x < 52.5 ? 0 : 105, depth = 1.8, x = q.x + q.vx * slow, past = gx ? x > gx : x < 0;
-      o.x = gx ? Math.min(x, gx + depth) : Math.max(x, -depth);
-      o.y = past ? clamp(q.y + q.vy * slow, 30.5, 37.5) : q.y + q.vy * slow;
-      o.z = clamp(q.z + q.vz * slow - (G / 2) * d * d, 0, past ? 2.3 : 9);
-      o.vx = o.vy = o.vz = 0; o.jump = false;
+      this.inNet_(g, t, o);
     }
     // out of the net and onto the center spot is a cut, not a flight
     if (this.inNet && !net) o.jump = true;

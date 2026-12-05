@@ -744,7 +744,7 @@ function viewMatch() {
     h('aside.side', {}, tabs, ui.panel)));
   canvas.addEventListener('click', (e) => {
     const r = canvas.getBoundingClientRect(), k = canvas.width / r.width;
-    M.sel = pick(ui.lo, m, m.tick, (e.clientX - r.left) * k, (e.clientY - r.top) * k, (i) => m.goneAt(i));
+    M.sel = pick(ui.lo, m, m.tick, (e.clientX - r.left) * k, (e.clientY - r.top) * k, (i) => m.goneAt(i), walkOff());
     paint();
   });
   size();
@@ -838,13 +838,15 @@ function loop(now) {
   const m = S.match, M = S.mode, dt = Math.min(0.1, (now - M.lastT) / 1000);
   M.lastT = now;
   if (M.rp && (!S.v3d || m.over)) endReplay();
+  if (walkOff() !== null && M.walk < 90) { M.walk += dt; paint(); } // half-time: the men walk off while the card is up
   if (M.playing && M.rp) {
     M.rp.at += dt * 30 * 0.65;
     if (M.rp.at >= M.rp.to) endReplay(); else paint();
   } else if (M.playing) {
     const ht = m.meta.half_tick, was = m.tick;
     let to = m.tick + dt * 30 * m.speed(M.speed);
-    if (!M.htDone && was < ht && to >= ht) { to = ht; M.htDone = true; M.playing = false; M.notice = HALF; if (M.tab !== 'change') { M.tab = 'change'; viewMatchTab(); } }
+    M.walk = null;
+    if (!M.htDone && was < ht && to >= ht) { to = ht; M.htDone = true; M.playing = false; M.notice = HALF; M.walk = 0; if (M.tab !== 'change') { M.tab = 'change'; viewMatchTab(); } }
     m.tick = Math.min(to, m.limit);
     m.aiCheck().then(() => m.cardCheck()).catch((e) => toast(e.message));
     if (m.over) { M.playing = false; finish(); return; }
@@ -858,15 +860,21 @@ function loop(now) {
   raf = requestAnimationFrame(loop);
 }
 function viewMatchTab() { const t = document.querySelectorAll('.tabs button'); [...t].forEach((b, k) => { const on = ['feed', 'stats', 'change'][k] === S.mode.tab; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); }); panel(true); }
+/** Seconds since the half-time whistle while the match waits at half-time, else null: the engine's frame at the half
+ * tick is the second half's kick-off, so the views draw the men walking off instead (pitch.js walkOff). */
+function walkOff() {
+  const m = S.match, M = S.mode;
+  return M && m && M.walk != null && !M.playing && !M.rp && m.tick === m.meta.half_tick ? M.walk : null;
+}
 function paint() {
-  const m = S.match, ui = S.ui, M = S.mode;
+  const m = S.match, ui = S.ui, M = S.mode, walk = walkOff();
   if (!ui?.lo) return;
-  if (S.v3d) S.v3d.frame(M.rp ? M.rp.at : m.tick, M.rp ? -1 : M.sel);
-  else draw(ui.canvas.getContext('2d'), ui.lo, m, m.tick, { who, off: (i) => m.goneAt(i), selected: M.sel });
+  if (S.v3d) S.v3d.frame(M.rp ? M.rp.at : m.tick, M.rp ? -1 : M.sel, walk);
+  else draw(ui.canvas.getContext('2d'), ui.lo, m, m.tick, { who, off: (i) => m.goneAt(i), selected: M.sel, walk });
   const s = m.scoreAt();
   const was = ui.score.textContent.length + ui.clock.textContent.length;
   ui.score.textContent = `${s[0]} - ${s[1]}`;
-  ui.clock.textContent = m.over ? 'Full time' : m.clock();
+  ui.clock.textContent = m.over ? 'Full time' : walk !== null ? 'HT' : m.clock();
   // a wider score or clock ("10:00", "10 - 0") narrows the names' columns
   if (ui.score.textContent.length + ui.clock.textContent.length !== was) fitNames();
   ui.play.textContent = M.playing ? 'Pause' : 'Play';
