@@ -280,11 +280,12 @@ export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, 
       if (show) placed.push(best[3]);
     }
   };
-  // the picked man goes on top on a touch screen, so his wider hit is his and a drag on him moves him
+  // the picked man goes on top on a touch screen, so his wider hit is his and a drag on him moves him. A finger's hit is
+  // 44 px on the smallest board (300 px wide, 72 units: 5.4 units; v1 QA: 4.8 made 41x43 on a phone on its side)
   for (const m of coarse ? [...mine].sort((a, b) => (a.label === selected) - (b.label === selected)) : mine) {
     const can = ph.move !== undefined;
     const tag = el('g', { class: `wman${m.role === 'GK' ? ' gk' : ''}${can ? ' can' : ''}${m.moved ? ' moved' : ''}${selected === m.label ? ' sel' : ''}`, 'data-man': m.label },
-      el('circle', { r: can && coarse ? 4.8 : 3.4, class: 'whit' }), el('circle', { r: 2.05, class: 'wdisc' }), text(0, 0.85, m.shirt, 'wnum mid'), text(0, 4, m.name, 'wname mid'));
+      el('circle', { r: can && coarse ? 5.4 : 3.4, class: 'whit' }), el('circle', { r: 2.05, class: 'wdisc' }), text(0, 0.85, m.shirt, 'wnum mid'), text(0, 4, m.name, 'wname mid'));
     const place = () => {
       const x = X(m.at[1]);
       tag.setAttribute('transform', `translate(${f1(x)} ${f1(Y(m.at[0]))})`);

@@ -51,6 +51,8 @@ export const dayOf = (y, m, d) => Math.round(Date.UTC(y, m - 1, d) / DAY_MS);
 const parts = (day) => { const t = new Date(day * DAY_MS); return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate(), w: t.getUTCDay() }; };
 const WD = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'], MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 export const dateText = (day, hour) => { const p = parts(day); return `${WD[p.w]} ${p.d} ${MON[p.m - 1]}${hour == null ? '' : `, ${hour}:00`}`; };
+/** The date with its year, for a wait that can run past a season (v1 QA: "156 weeks out of work, Wed 25 Dec"). */
+export const dateYear = (day) => `${dateText(day)} ${parts(day).y}`;
 export const weekday = (day) => ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'][parts(day).w];
 const mean = (xs) => (xs.length ? xs.reduce((s, x) => s + x, 0) / xs.length : 0);
 const step = (s) => { let t = (s = (s + 0x6d2b79f5) >>> 0); t = Math.imul(t ^ (t >>> 15), t | 1); t ^= t + Math.imul(t ^ (t >>> 7), t | 61); return [s, ((t ^ (t >>> 14)) >>> 0) / 4294967296]; };
@@ -65,34 +67,37 @@ const names = (D, ids) => { const n = ids.map((id) => surname(who(D, id)?.name ?
 
 // ---------- leagues and the calendar ----------
 /** Start Saturdays, from the 2026/27 (or calendar 2027) season articles (research 2.5); each league's format (splits,
- * play-offs, short tournaments) is in formats.js. Where the date has no source, the note says so. */
+ * play-offs, short tournaments) is in formats.js. Where the date has no source, the note says so. `end`: the league's
+ * last table round, P from the same articles (research 2.5) or E (an August-to-May league in mid or late May; a
+ * calendar-year league from its last seasons without a World Cup); the rounds spread to it (season.js plan). No end:
+ * the rounds go as soon as the Saturdays allow (Apertura and Clausura leagues, MLS). */
 export const LEAGUES = {
-  'Premier League': { start: '2026-08-22' },
-  'La Liga': { start: '2026-08-15', note: 'Start date assumed.' },
-  'Serie A': { start: '2026-08-22' },
-  Bundesliga: { start: '2026-08-29', breaks: [[1220, 109]] },
-  'Ligue 1': { start: '2026-08-22' },
-  'Pro League': { start: '2026-07-25', note: 'Start date assumed.' },
-  'Primeira Liga': { start: '2026-08-08', note: 'Start date assumed.' },
-  'Brasileirão': { start: '2027-01-30' },
-  Eredivisie: { start: '2026-08-08', note: 'Start date assumed.' },
+  'Premier League': { start: '2026-08-22', end: '2027-05-30' },
+  'La Liga': { start: '2026-08-15', end: '2027-05-23', note: 'Start date assumed.' }, // end E
+  'Serie A': { start: '2026-08-22', end: '2027-05-30' },
+  Bundesliga: { start: '2026-08-29', end: '2027-05-22', breaks: [[1220, 109]] },
+  'Ligue 1': { start: '2026-08-22', end: '2027-05-29' },
+  'Pro League': { start: '2026-07-25', end: '2027-05-16', note: 'Start date assumed.' }, // end E
+  'Primeira Liga': { start: '2026-08-08', end: '2027-05-16', note: 'Start date assumed.' }, // end E
+  'Brasileirão': { start: '2027-01-30', end: '2027-12-05' }, // end E (2026 ran to 2 Dec with a World Cup break)
+  Eredivisie: { start: '2026-08-08', end: '2027-05-16', note: 'Start date assumed.' }, // end E
   'Liga Profesional': { start: '2027-01-23' },
   MLS: { start: '2027-02-20', breaks: [[1213, 206]] }, // the winter break of the July-to-May seasons from 2027/28 (P: mid December to early February; the days E)
   'Liga MX': { start: '2026-07-18' },
-  'J1 League': { start: '2026-08-08', note: 'Assumed double round robin and start date.' },
-  HNL: { start: '2026-08-01', legs: 4, breaks: [[1221, 122]] },
-  Ekstraklasa: { start: '2026-07-25', breaks: [[1220, 130]] },
-  Superliga: { start: '2026-07-25', breaks: [[1207, 212]] },
-  Allsvenskan: { start: '2027-04-03' },
-  'Süper Lig': { start: '2026-08-15' },
-  'Russian Premier League': { start: '2026-07-25', breaks: [[1207, 226]] },
-  'Austrian Bundesliga': { start: '2026-08-01', breaks: [[1213, 205]] },
-  'Swiss Super League': { start: '2026-07-25', breaks: [[1220, 116]] },
-  Eliteserien: { start: '2027-03-13' },
-  'Czech First League': { start: '2026-07-25', breaks: [[1220, 129]] },
-  'Saudi Pro League': { start: '2026-08-15' },
-  'Super League Greece': { start: '2026-08-22', breaks: [[1221, 103]] },
-  'Scottish Premiership': { start: '2026-08-01' },
+  'J1 League': { start: '2026-08-08', end: '2027-05-29', note: 'Assumed double round robin and start date.' }, // end E
+  HNL: { start: '2026-08-01', end: '2027-05-23', legs: 4, breaks: [[1221, 122]] }, // end E
+  Ekstraklasa: { start: '2026-07-25', end: '2027-05-22', breaks: [[1220, 130]] },
+  Superliga: { start: '2026-07-25', end: '2027-05-30', breaks: [[1207, 212]] },
+  Allsvenskan: { start: '2027-04-03', end: '2027-11-07' }, // end E (2026: 4 Apr to 29 Nov with a World Cup break)
+  'Süper Lig': { start: '2026-08-15', end: '2027-05-23' }, // end E
+  'Russian Premier League': { start: '2026-07-25', end: '2027-05-29', breaks: [[1207, 226]] },
+  'Austrian Bundesliga': { start: '2026-08-01', end: '2027-05-17', breaks: [[1213, 205]] },
+  'Swiss Super League': { start: '2026-07-25', end: '2027-05-30', breaks: [[1220, 116]] },
+  Eliteserien: { start: '2027-03-13', end: '2027-11-28' }, // end E (2026: 14 Mar to 13 Dec with a World Cup break)
+  'Czech First League': { start: '2026-07-25', end: '2027-05-23', breaks: [[1220, 129]] }, // end E
+  'Saudi Pro League': { start: '2026-08-15', end: '2027-05-29' },
+  'Super League Greece': { start: '2026-08-22', end: '2027-05-16', breaks: [[1221, 103]] }, // end E (the regular season ends 21 Mar, P)
+  'Scottish Premiership': { start: '2026-08-01', end: '2027-05-16' }, // end E
 };
 /** International windows and the calendar's Saturdays: season.js (E from the 2026/27 pattern). Winter breaks above are
  * E too, except the Bundesliga, Russian, Swiss and Greek ones (research 2.5). */
@@ -314,16 +319,26 @@ export function newCareer(D, { league, club, slot = 1, seed = Math.floor(Math.ra
 }
 /** The season's opening words: the format, the first match, the board's aims. */
 function startWords(D, c, head) {
-  const nf = nextFixture(c), n = leagueGames(c);
-  event(c, head, `${c.season.label}: ${n} league matches in the ${D.lgname(c.league).replace(/ \(.*\)$/, '')}${nf ? `, the first on ${dateText(nf.day)}` : ''}.${c.season.note ? ` ${c.season.note}` : ''}`);
+  const nf = nextFixture(c), n = leagueGames(c), S = c.season;
+  // arriving mid-season, the club has league matches behind it (v1 QA: "38 league matches in the La Liga, the first on
+  // Sat 30 Sep" at round 7); "in the La Liga" and "in the Serie A" read wrong, so the league names its own matches
+  const done = nf && S.fixtures.filter((f) => f.s && f.cup == null && (f.h === c.club || f.a === c.club)).length;
+  // a split whose groups differ (Greece 4, 4 and 6, the Czech league 6, 4 and 6) gives a range until the table splits
+  const lo = leagueGames(c, true);
+  event(c, head, `${S.label}: ${lo < n ? `${lo} to ${n}` : n} ${D.lgname(c.league).replace(/ \(.*\)$/, '')} matches${done ? `, ${done} played` : ''}${nf ? `, the ${done ? 'next' : 'first'} on ${dateText(nf.day)}` : ''}.${S.note ? ` ${S.note}` : ''}`);
   event(c, `The board's aim for the season: ${c.board.aim.say}`, `They judge you on results after your first ${HONEYMOON} matches, and meet you after the 6th and the 12th.`);
-  if (c.board.cup) event(c, `In the ${c.season.cup.name} they want you to ${c.board.cup.say.charAt(0).toLowerCase()}${c.board.cup.say.slice(1)}`, `${c.board.cup.why} ${c.season.cup.notes ?? ''}`.trim());
+  if (c.board.cup) event(c, `In the ${c.season.cup.name} they want you to ${c.board.cup.say.charAt(0).toLowerCase()}${c.board.cup.say.slice(1)}`, `${c.board.cup.why} ${D.cups?.[c.season.league]?.say ?? ''}`.trim());
 }
-/** The coach's league matches this season (the table stages' rounds he plays; knockouts and the cup not counted). */
-function leagueGames(c) {
-  const S = c.season;
+/** The coach's league matches this season (the table stages' rounds he plays; knockouts and the cup not counted). A
+ * split not made yet counts its largest group's rounds, or with low its smallest group's (his group is not known). */
+function leagueGames(c, low = false) {
+  const S = c.season, rr = (k, legs) => (k % 2 ? k : k - 1) * legs;
   let n = 0;
-  for (const st of S.stages) if (TABLE_KINDS.has(st.kind)) n += st.made ? S.fixtures.filter((f) => f.st === S.stages.indexOf(st) && f.tie == null && (f.h === c.club || f.a === c.club)).length : st.slots.length;
+  for (const st of S.stages) {
+    if (!TABLE_KINDS.has(st.kind)) continue;
+    if (st.made) n += S.fixtures.filter((f) => f.st === S.stages.indexOf(st) && f.tie == null && (f.h === c.club || f.a === c.club)).length;
+    else n += low && st.kind === 'split' ? Math.min(...st.groups.map(([, k]) => rr(k, st.legs))) : st.slots.length;
+  }
   return n;
 }
 // day: when it happened (injuries and returns inside a block of training days carry their own day, not the block's first)
@@ -348,6 +363,8 @@ export function tables(c) {
   return G0.groups.map(([name, g]) => ({ name: name || null, rows: G0.kind === 'split' ? tb.filter((r) => g.includes(r.club)) : F.groupTable(S, S.tt, g.filter((x) => S.clubs.includes(x))) }));
 }
 export const ordinal = (n) => `${n}${[, 'st', 'nd', 'rd'][(n % 100 >> 3) ^ 1 && n % 10] || 'th'}`;
+/** 'the strongest of 20', 'the 3rd strongest of 20': never 'the 1st strongest'. */
+export const strongest = (rank, n) => `the ${rank === 1 ? '' : `${ordinal(rank)} `}strongest of ${n}`;
 
 // ---------- what the coach sees (research section 5: coarse, but what the model uses) ----------
 export const freshAt = (ps, t) => 1 - ps.d * Math.exp(-Math.max(0, t - ps.at) / 44.7);
@@ -1208,9 +1225,17 @@ function keepWord(D, c, pr, kept) {
 // ---------- the board (research 4.8 and 2.5) ----------
 const HONEYMOON = 8; // matches before results count (Hope 2003, P)
 const TRAPDOOR = 0.74; // points a match, the last five weighing 47% (Hope 2003, P); under it the hazard doubles (E)
-const SACK_MONTH = 0.03; // monthly sacking hazard (Bachan, Reilly and Witt: 24.2% of 91 English managers gone by April, P)
+// monthly sacking hazard (Bachan, Reilly and Witt: 24.2% of 91 English managers gone by April, P): .022 meets it with the
+// leagues' real last days and the losing-run decision (careercheck 24.1%); it was .03 when seasons ended in March to early May
+const SACK_MONTH = 0.022;
 const MEETINGS = [6, 12]; // design/game/07-game-design.md:339
 const K_FORM = 1.55; // E: how fast the hazard climbs as form falls below the league's usual 1.35 points a match
+// E: after each defeat in a run of 5 or more the board may act there and then, 12% at the 5th, 24% at the 6th and so
+// on (times its patience). Form alone carries last season's results for 15 matches, and the monthly hazard tops out,
+// so a board kept a coach through 18 straight defeats after a 3rd place (v1 QA)
+const RUN = 0.12;
+/** Defeats in a row at the end of the board's record. */
+const lostInRow = (pts) => { let n = 0; for (let i = pts.length - 1; i >= 0 && pts[i] === 0; i--) n++; return n; };
 const down = (league, n) => (league === 'MLS' ? 0 : n >= 20 ? 3 : n >= 16 ? 2 : 1); // E: places that go down or into a play-out
 /** The aim: the club's strength rank in its league at the season start, with two places of slack (E). */
 function aimOf(D, c) {
@@ -1234,7 +1259,7 @@ function cupAimOf(D, c) {
   const e = C.enter.findIndex((xs) => xs.includes(c.club));
   if (e < 0) return null;
   const st = c.season.str, n = c.season.clubs.length, rank = 1 + c.season.clubs.filter((x) => st[x] > st[c.club]).length, a = K.cupAim(rank, n, C.rounds.slice(e));
-  return { at: e + a.at, short: a.short, say: a.say, why: `Your club is the ${ordinal(rank)} strongest of ${n}${e ? `, and enters in the ${C.rounds[e].name.toLowerCase()}` : ''}.` };
+  return { at: e + a.at, short: a.short, say: a.say, why: `Your club is ${strongest(rank, n)}${e ? `, and enters in the ${C.rounds[e].name.toLowerCase()}` : ''}.` };
 }
 /** How a cup run reads against the aim. */
 function cupWords(c, S = c.season, aim = c.board.cup) {
@@ -1261,8 +1286,11 @@ function boardAfter(D, c, nf, { us, them, pos, n, played, last }) {
   if (MEETINGS.includes(played)) meet(c, pos, m, played);
   if (B.hm > 0 || last || B.safe) return;
   const dt = c.day - (B.last ?? c.day), h = Math.min(0.9, SACK_MONTH * m.x * B.pat), roll = dice(c, `board:${c.idx}:${c.day}`);
+  // the run counts from the board's first judged match on: not on the day its clock starts (the honeymoon's 8th match,
+  // a season's opener), so no coach goes inside his honeymoon
+  const run = lostInRow(B.pts), q = dt > 0 && run >= 5 ? Math.min(0.9, RUN * (run - 4) * B.pat) : 0;
   B.last = c.day;
-  if (roll < 1 - (1 - h) ** (dt / 30.44)) sack(c, pos, n);
+  if (roll < 1 - (1 - h) ** (dt / 30.44) * (1 - q)) sack(c, pos, n);
 }
 function meet(c, pos, m, played) {
   const B = c.board, A = B.aim, gap = pos - A.L, v = m.x < 0.8 ? 0 : m.x < 1.6 ? 1 : 2;
@@ -2625,7 +2653,12 @@ function joinClub(D, c, o, yi0 = null) {
   Object.assign(c, { club: o.club, league: o.league, others: null, made: [], players: {}, chem: {}, promises: [], rest: [], focus: null, debuts: [], end: null, injuries: 0, offers: [], sacked: null, live: null, move: null, gone: [], loans: {}, tw: null, twDone: null });
   c.jobs = [...(c.jobs ?? []), { club: o.club, league: o.league, label: null, from }];
   let S = null;
-  for (let yi = yi0 ?? Math.max(0, c.idx - 1); yi < c.idx + 60; yi++) { S = buildSeason(D, c, c.idx, yi); if (S.rounds.at(-1).day >= c.day + 7) break; }
+  // a season he still has a match in: the league's last round can be a play-off or a final his club is not in, and
+  // landing there left him in a finished season with no match to play (v1 QA: Leeds after its 38 of 38; the club page
+  // threw in planWeek, on reload too). A league stage is drawn only when it starts, and holds every club: its rounds count
+  const late = (r) => S.rounds[r].day >= c.day + 7;
+  const left = () => S.fixtures.some((f) => (f.h === o.club || f.a === o.club) && late(f.r)) || S.stages.some((st) => !st.made && TABLE_KINDS.has(st.kind) && st.slots.some(late));
+  for (let yi = yi0 ?? Math.max(0, c.idx - 1); yi < c.idx + 60; yi++) { S = buildSeason(D, c, c.idx, yi); if (S.rounds.at(-1).day >= c.day + 7 && left()) break; }
   c.season = S;
   c.jobs.at(-1).label = S.label;
   if (S.rounds[0].day - 7 >= c.day) c.day = S.rounds[0].day - 7;

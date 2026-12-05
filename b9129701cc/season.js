@@ -16,8 +16,9 @@ const TABLE = new Set(['rr', 'split', 'groups', 'div']);
 // ---------- the calendar ----------
 /** Saturdays at 15:00 from the start, skipping international windows and winter breaks, with a few midweek rounds
  * (20:00) as the Premier League has (5 of 38), so some weeks give 3 days to recover instead of 7. avoid(day): a day
- * the league keeps off (within two days of a cup match, E). */
-export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null, windows = true } = {}) {
+ * the league keeps off (within two days of a cup match, E). rest: Saturdays a league with weeks to spare leaves free,
+ * spread through the season (E). */
+export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null, windows = true, rest = 0 } = {}) {
   let sat = dayOf(y, m, d);
   const blocked = (day) => inRanges(day, [...(windows ? WINDOWS : []), ...breaks]);
   // later seasons open on the nearest Saturday, before a window rather than after it: weekdays drift a day a year,
@@ -26,15 +27,18 @@ export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null,
   while (blocked(sat)) sat -= 7;
   const M = mids ?? Math.round((R * 5) / 38), mid = new Map();
   for (let i = 0; i < M; i++) mid.set(Math.round(R * (0.3 + (0.6 * (i + 0.5)) / M)), i);
+  const off = new Set(Array.from({ length: rest }, (_, k) => Math.round((R * (k + 0.5)) / rest)));
   const out = [];
   for (let r = 0; r < R; r++) {
     if (mid.has(r) && r > 0 && out[r - 1].hour === 15) {
       // only between two league Saturdays, never just before an international window or a break, nor near a cup match
       const day = out[r - 1].day + (mid.get(r) % 2 ? 4 : 3);
-      if (!blocked(sat) && !avoid(day)) { out.push({ day, hour: 20 }); continue; }
+      if (!blocked(sat) && !avoid(day)) { out.push({ day, hour: 20 }); if (off.has(r)) off.add(r + 1); continue; }
       mid.set(r + 1, mid.get(r));
     }
     while (blocked(sat) || avoid(sat)) sat += 7;
+    // a rest: the Saturday this round would have taken stays free
+    if (off.has(r) && r > 0) { sat += 7; while (blocked(sat) || avoid(sat)) sat += 7; }
     out.push({ day: sat, hour: 15 });
     sat += 7;
   }
@@ -91,6 +95,10 @@ export function plan(o) {
   const [y, m, d] = F.startOf(o.league, o.yi, o.meta.start), breaks = o.meta.breaks ?? [];
   const cup = cupPlan(o.cup, o.league, o.yi), cupDays = cup ? cup.flatMap((r) => r.days) : [];
   const avoid = (day) => cupDays.some((x) => Math.abs(x - day) <= 2);
+  // the league's real span (career.js LEAGUES end): its first run of table rounds ends near its real last day, not as
+  // soon as the Saturdays allow (v1 QA: the Primeira Liga ended on 20 March, Ligue 1 on 10 April, the Premier League
+  // on 1 May with 10 midweek rounds)
+  const span = o.meta.end ? dayOf(...o.meta.end.split('-').map(Number)) - dayOf(...o.meta.start.split('-').map(Number)) : null;
   const raw = [], add = (s) => raw.push(s) - 1;
   let last = null;
   for (let i = 0; i < stages.length;) {
@@ -106,18 +114,26 @@ export function plan(o) {
         const [mm, dd] = st.start.split('-').map(Number), p = parts(last);
         at = dayOf(p.y, mm, dd) > last ? [p.y, mm, dd] : [p.y + 1, mm, dd];
       }
-      // cup weekends push league Saturdays on: more league rounds move midweek until the run ends no later than it
-      // would without the cup (the real leagues do the same; E how many)
+      // cup weekends push league Saturdays on: more league rounds move midweek until the run ends no later than its
+      // real last day, or than it would without the cup where that is not known (the real leagues do the same; E how
+      // many). With a real last day, midweek rounds come only as needed, and weeks to spare become free Saturdays
       const nR = R.reduce((s, x) => s + x, 0), opt = { mids: st.mids, windows: st.windows !== false };
-      const end0 = schedule(...at, nR, breaks, () => false, opt).at(-1).day;
-      let cal = schedule(...at, nR, breaks, avoid, opt);
-      for (let M = opt.mids ?? Math.round((nR * 5) / 38); cal.at(-1).day > end0 && M < nR / 3;) cal = schedule(...at, nR, breaks, avoid, { ...opt, mids: ++M });
+      const target = span != null && i === 0 ? dayOf(...at) + span : null;
+      const end0 = target ?? schedule(...at, nR, breaks, () => false, opt).at(-1).day;
+      let M = opt.mids ?? (target != null ? 0 : Math.round((nR * 5) / 38)), cal = schedule(...at, nR, breaks, avoid, { ...opt, mids: M });
+      while (cal.at(-1).day > end0 && M < nR / 3) cal = schedule(...at, nR, breaks, avoid, { ...opt, mids: ++M });
+      for (let k = target != null ? Math.floor((target - cal.at(-1).day) / 7) : 0; k > 0; k--) {
+        const t = schedule(...at, nR, breaks, avoid, { ...opt, mids: M, rest: k });
+        if (t.at(-1).day <= target) { cal = t; break; }
+      }
       let k = 0;
       for (let s = i; s < j; s++) stages[s].slots = cal.slice(k, (k += R[s - i])).map(add);
       last = cal.at(-1).day;
       i = j;
     } else {
-      const wk = koWeeks(last, st.kind === 'po' ? [2] : st.legs, breaks, avoid, st.windows !== false);
+      // a relegation play-off comes straight after the last round, as the leagues play theirs before June's
+      // international window (Bundesliga 27 and 31 May 2027, P); with the leagues' real last days it fell on 19 June
+      const wk = koWeeks(last, st.kind === 'po' ? [2] : st.legs, breaks, avoid, st.kind !== 'po' && st.windows !== false);
       st.slots = wk.map((legs) => legs.map(add));
       last = wk.at(-1).at(-1).day;
       i++;
@@ -135,7 +151,7 @@ export function plan(o) {
   const S = {
     league: o.league, yi: o.yi, clubs: [...o.clubs].sort(), order: o.clubs, rounds: order.map(([, i]) => raw[i]), stages: stages.map((s) => ({ ...s, made: false, ties: [] })), of,
     fixtures: [], ties: [], groups: [], tt: 0, po: (o.po ?? []).slice(0, 3),
-    cup: cupRounds ? { name: o.cup.name, venue: o.cup.venue ?? null, notes: o.cup.notes ?? '', rounds: cupRounds, enter: o.enter ?? [], at: 0, bye: [], done: false, winner: null } : null,
+    cup: cupRounds ? { name: o.cup.name, venue: o.cup.venue ?? null, rounds: cupRounds, enter: o.enter ?? [], at: 0, bye: [], done: false, winner: null } : null,
   };
   return S;
 }

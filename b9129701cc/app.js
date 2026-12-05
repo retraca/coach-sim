@@ -1014,9 +1014,15 @@ function viewResult() {
   // a career match counts once: no replays, no other opponent, and watching it again changes nothing (no Change things)
   const car = careerOn();
   const watch = h('button', { onclick: () => { m.tick = 0; m.replayOnly = car; S.mode.rpDone = null; S.mode.htDone = true; S.mode.playing = true; S.mode.tab = 'feed'; go('match'); } }, 'Watch it again');
+  // a cup tie level after its 90 minutes: extra time and the shootout are worked out once the engine's 90 are counted
+  // (career.js), so the heading reads the tie's end, not the 90's draw (v1 QA: "A draw 0-0" over "Won 2-0 after extra time")
+  const fx = car && S.counted && S.matchFid != null ? S.career.season.fixtures[S.matchFid] : null, xt = fx?.s && (fx.et || fx.pen) ? fx : null;
+  const fin = xt ? [xt.s[0] + (xt.et?.[0] ?? 0), xt.s[1] + (xt.et?.[1] ?? 0)] : s, [a, b] = xt?.pen ? [xt.pen[m.mine], xt.pen[1 - m.mine]] : [fin[m.mine], fin[1 - m.mine]];
+  const how = xt ? (xt.pen ? ' on penalties' : ' after extra time') : '';
   main.replaceChildren(h('section.side.result', {},
-    h('p.verdict', {}, mine > theirs ? 'You win' : mine === theirs ? 'A draw' : 'You lose'),
-    h('div.final', {}, h('span.tn.home', { 'data-full': names[0], title: names[0] }, names[0]), h('b', {}, `${s[0]} - ${s[1]}`), h('span.tn.away', { 'data-full': names[1], title: names[1] }, names[1])),
+    h('p.verdict', {}, `${a > b ? 'You win' : a === b ? 'A draw' : 'You lose'}${how}`),
+    h('div.final', {}, h('span.tn.home', { 'data-full': names[0], title: names[0] }, names[0]), h('b', {}, `${fin[0]} - ${fin[1]}`), h('span.tn.away', { 'data-full': names[1], title: names[1] }, names[1])),
+    xt && h('p.hint.aet', {}, `${xt.et ? `After extra time; ${s[0]}-${s[1]} at 90 minutes` : `${s[0]}-${s[1]} after 90 minutes`}${xt.pen ? `, ${xt.pen[0]}-${xt.pen[1]} on penalties` : ''}. The scorers are the 90 minutes'.`),
     h('div.final.small', {}, side(0), h('span'), side(1)),
     car ? [careerAfter(), h('div.bar.wrap.next', {}, h('button.go', { onclick: () => go('club') }, S.career.phase === 'season-end' ? 'See the season' : 'Back to the club'), watch)] : h('div.bar.wrap.next', {},
       h('button.go', { onclick: () => kickOff() }, 'Play them again'),
@@ -1097,13 +1103,13 @@ function boardCard(c) {
 function sackedCard(c) {
   const s = c.sacked, w = s.weeks ?? 0, wait = (n) => () => { const k = C.waitWeeks(D, c, n); saveCareer(); drawRecord(); render(); toast(c.offers.length ? 'A club has called' : `${plural(k, 'week')} on: no call yet`); };
   return h('section.side.week.season', {},
-    h('h3.first', {}, `Sacked, ${C.dateText(s.day)}`),
+    h('h3.first', {}, `Sacked, ${C.dateYear(s.day)}`),
     h('p.big', {}, `The board of ${s.club ?? c.club} have let you go`),
     h('p', {}, s.why),
     h('p', {}, `Your record in ${s.label}: won ${s.w}, drew ${s.d}, lost ${s.l}, goals ${s.gf}-${s.ga}, ${plural(s.pts, 'point')}.`),
     historyLine(c),
     c.offers?.length ? [h('h3', {}, c.offers.length > 1 ? 'Clubs that want you' : 'A club wants you'), c.offers.map((o, i) => offerCard(c, o, i))]
-      : h('p', {}, w ? `${plural(w, 'week')} out of work, ${C.dateText(c.day)}. No club has called yet.` : 'No club has called yet.'),
+      : h('p', {}, w ? `${plural(w, 'week')} out of work, ${C.dateYear(c.day)}. No club has called yet.` : 'No club has called yet.'),
     h('p.hint', {}, 'A club calls when its own coach goes and your record fits it: the better your seasons against their aims, the sooner and the bigger the club. About four in ten sacked coaches are back in a top flight within a year, six in ten within two (top flights, 2013-2024). While you wait, your old league plays on.'),
     h('div.bar.wrap', {}, h('button', { onclick: wait(1) }, 'Wait a week'), h('button', { onclick: wait(26) }, c.offers?.length ? 'Wait for another club' : 'Wait until a club calls'),
       h('button', { onclick: () => { S.picker = true; go('club'); } }, 'Start a new career')));
@@ -1112,7 +1118,7 @@ function sackedCard(c) {
 function offerCard(c, o, i) {
   const answer = (yes) => () => { yes ? C.takeOffer(D, c, i) : C.declineOffer(D, c, i); if (yes && c.phase === 'plan') openCareer(c); else { saveCareer(); drawRecord(); render(); } };
   return h('div.offer', {},
-    h('p', {}, h('b', {}, o.club), ` (${lgShort(o.league)}, the ${C.ordinal(o.rank)} strongest of ${o.n}).`),
+    h('p', {}, h('b', {}, o.club), ` (${lgShort(o.league)}, ${C.strongest(o.rank, o.n)}).`),
     h('p', {}, `Their board would want you to ${o.aim} ${cap(o.budget)}.`),
     h('div.bar.wrap', {}, h('button.go', { onclick: answer(true) }, `Take the ${o.club} job`), h('button', { onclick: answer(false) }, 'Turn it down')));
 }
@@ -1471,7 +1477,9 @@ function cupView(c, res) {
   const done = K0.rounds.filter((R) => R.ties.length && R.ties.every((i) => S0.ties[i].w));
   const me = c.phase === 'sacked' ? null : c.club, mine = (i) => S0.ties[i].hi === me || S0.ties[i].lo === me;
   return h('details.round', {}, h('summary', {}, `${K0.name}${K0.winner ? `: won by ${K0.winner}` : done.length ? `, ${done.at(-1).name.toLowerCase()} played` : ', not started'}`),
-    h('p.hint', {}, K0.notes ? `${K0.notes} Final: ${K0.venue}.` : `Final: ${K0.venue}.`),
+    // the player's line about the cup from the pack (a save's season kept the old sourcing notes, with their P and E),
+    // and the final's ground (v1 QA: "Final: null." where none is announced)
+    h('p.hint', {}, [D.cups?.[S0.league]?.say, `Final: ${K0.venue ?? 'the ground is not announced yet'}.`].filter(Boolean).join(' ')),
     done.slice().reverse().map((R) => [h('h3.group', {}, R.name), R.ties.slice().sort((a, b) => mine(b) - mine(a)).map((i) => S0.ties[i].fx.map((x) => S0.fixtures[x]).filter((f) => f.s).map(res))]));
 }
 function viewClub() {
@@ -1516,7 +1524,7 @@ function viewSaves() {
     h('h3', {}, 'A new career'),
     h('label.field', {}, 'League', select(D.leagues.map((x) => [x, D.lgname(x)]), N.league, (v) => { N.league = v; N.club = ''; N.arm = false; render(); })),
     h('label.field', {}, 'Club', select(clubs.map((x) => [x.name, x.name]), N.club, (v) => { N.club = v; N.arm = false; render(); })),
-    h('p.hint', {}, `${N.club}: an eleven of ${lv(lvl)}, the ${C.ordinal(rank)} strongest of ${clubs.length}; a squad of ${C.squadOf(D, peek).length}. ${peek.season.label}: ${plural(peek.season.fixtures.filter((x) => x.h === N.club || x.a === N.club).length, 'league match', 'league matches')} from ${C.dateText(peek.season.rounds[0].day)}.${peek.season.note ? ` ${peek.season.note}` : ''}`),
+    h('p.hint', {}, `${N.club}: an eleven of ${lv(lvl)}, ${C.strongest(rank, clubs.length)}; a squad of ${C.squadOf(D, peek).length}. ${peek.season.label}: ${plural(peek.season.fixtures.filter((x) => x.cup == null && (x.h === N.club || x.a === N.club)).length, 'league match', 'league matches')} from ${C.dateText(peek.season.rounds[0].day)}.${peek.season.note ? ` ${peek.season.note}` : ''}`),
     h('label.field', {}, 'Save in', select(C.SLOTS.map((k) => { const r = readSlot(k); return [String(k), r ? `Slot ${k}: ${r.club ?? 'old save'} (replaces it)` : `Slot ${k}: empty`]; }), String(N.slot), (v) => { N.slot = Number(v); N.arm = false; render(); })),
     h('div.bar.wrap', {},
       S.career && h('button', { onclick: () => { S.picker = false; go('club'); } }, 'Back'),

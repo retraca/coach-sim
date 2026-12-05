@@ -63,7 +63,8 @@ export const show = (v, unit) => (unit === 'pct' ? `${Math.round(100 * v)}%` : u
 export function report(plan, measured, nameOf) {
   return ASKS.filter((a) => plan[a.k]).map((a) => {
     const v = plan[a.k], c = check(a, v), m = c && measured[c.key];
-    const most = c && c.usual !== undefined ? ` (most teams ${show(c.usual, c.unit)})` : '';
-    return { ask: a, said: answerText(a, v, nameOf), text: m ? `${show(m[0], c.unit)} ${c.words}${most}` : 'it never came up', done: m && c.done ? c.done(m[0]) : null };
+    const most = c && c.usual !== undefined ? ` (most teams ${show(c.usual, c.unit)})` : '', done = m && c.done ? c.done(m[0]) : null;
+    // a number with no verdict says why: the ask moves it less than one match's luck does (v1 QA: a bare "-")
+    return { ask: a, said: answerText(a, v, nameOf), text: m ? `${show(m[0], c.unit)} ${c.words}${most}${done === null ? '. One match is too few to tell.' : ''}` : 'it never came up', done };
   });
 }

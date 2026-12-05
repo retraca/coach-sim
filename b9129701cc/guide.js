@@ -32,7 +32,7 @@ const FRIENDLY = [
 ];
 const CAREER = [
   'Take charge of a real club. Each week you plan the training and pick the eleven for the match; the game works out the other results from club strength.',
-  "You also play your country's cup, where a draw goes to extra time and penalties.",
+  "You also play your country's cup. A level tie goes to penalties, in most cups after extra time.",
   'Your men learn your game in training and matches. The letter at the top of the club page, A to E, shows how well they know it.',
   'In the summer and January windows, ask the director for a player and he brings names you can afford. Other clubs bid for your men, and you can send young men out on loan.',
   'The board judges your points and your place against its aim. Fall too far short and it sacks you.',
