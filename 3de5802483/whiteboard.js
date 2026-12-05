@@ -208,7 +208,12 @@ export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, 
   // tap picks the man nearest to it, so men stood close are picked as meant (5 Dec QA: 20 px discs)
   const coarse = matchMedia('(pointer: coarse)').matches;
   const toBoard = (ev) => { const r = svg.getScreenCTM().inverse(), q = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(r); return [ph.from + SPAN - q.y, W - q.x]; };
-  const nearest = (ev) => { const p = toBoard(ev); let best = null, bd = 6; for (const q of mine) { const d = dist(q.at, p); if (d < bd) [best, bd] = [q, d]; } return best; };
+  // two men drawn onto one spot: a tap on the one already picked picks the other, so neither is lost under him
+  // (5 Dec QA: Wirtz drawn exactly onto Isak, and Isak could no longer be picked)
+  const nearest = (ev) => {
+    const p = toBoard(ev), c = mine.map((q) => [q, dist(q.at, p)]).filter(([, d]) => d < 6).sort((a, b) => a[1] - b[1]);
+    return c[0]?.[0].label === selected && c[1] && c[1][1] - c[0][1] < 1.2 ? c[1][0] : c[0]?.[0] ?? null;
+  };
 
   function ink() {
     inkG.replaceChildren();
