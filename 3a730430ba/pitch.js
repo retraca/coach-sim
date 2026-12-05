@@ -102,7 +102,7 @@ export function draw(g, o, m, tick, { who, selected = -1, off: gone = () => fals
   const r = Math.max(10.5 * o.dpr, 1.15 * o.s);
   // on a small pitch only the man nearest the ball is named
   const near = S.men.reduce((b, p, i) => { const d = (p.x - S.ball.x) ** 2 + (p.y - S.ball.y) ** 2; return !off(i) && d < b[0] ? [d, i] : b; }, [1e9, -1])[1];
-  const labels = [];
+  const labels = [], nums = [];
   // ball trail
   g.lineCap = 'round';
   for (let k = 10; k > 0 && walk === null; k--) {
@@ -126,13 +126,42 @@ export function draw(g, o, m, tick, { who, selected = -1, off: gone = () => fals
     g.strokeStyle = 'rgba(255,255,255,.95)';
     g.lineWidth = 2 * o.dpr;
     g.beginPath(); g.moveTo(cx + Math.cos(a) * r, cy + Math.sin(a) * r); g.lineTo(cx + Math.cos(a) * r * 1.45, cy + Math.sin(a) * r * 1.45); g.stroke();
-    g.fillStyle = '#fff';
-    g.textAlign = 'center';
-    g.textBaseline = 'middle';
-    g.font = `700 ${Math.round(r * 1.1)}px "Avenir Next Condensed","Roboto Condensed",sans-serif-condensed,"Arial Narrow",sans-serif`;
-    g.fillText(w.shirt, cx, cy + r * 0.06);
+    nums.push({ cx, cy, x: cx, y: cy, n: w.shirt, fill: w.gk ? C.keep[t] : t ? C.away : C.home, k: nums.length });
     if (names && (r > 11.5 * o.dpr || i === selected || i === near)) labels.push([cx, cy, w.name]);
   });
+  // numbers go on after every disc, so none is drawn over; in a crowded box they are nudged apart until none sits on
+  // another (5 Dec QA: at corners a third of them were under a later disc on a phone, a sixth on a desktop)
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.font = `700 ${Math.round(r * 1.1)}px "Avenir Next Condensed","Roboto Condensed",sans-serif-condensed,"Arial Narrow",sans-serif`;
+  const pad = r * 0.12, nh = r * 0.8 + 2 * pad;
+  for (const q of nums) q.w = g.measureText(q.n).width + 2 * pad;
+  for (let it = 0; it < 40; it++) {
+    let moved = false;
+    for (let a = 0; a < nums.length; a++) for (let b = a + 1; b < nums.length; b++) {
+      const p = nums[a], q = nums[b], dx = q.x - p.x, dy = q.y - p.y, ox = (p.w + q.w) / 2 - Math.abs(dx), oy = nh - Math.abs(dy);
+      if (ox <= 0 || oy <= 0) continue;
+      moved = true;
+      // apart the short way, half each; two on the same spot split across
+      if (ox < oy) { const s = dx ? Math.sign(dx) : p.k < q.k ? 1 : -1; p.x -= (s * ox) / 2; q.x += (s * ox) / 2; } else { const s = dy ? Math.sign(dy) : 1; p.y -= (s * oy) / 2; q.y += (s * oy) / 2; }
+    }
+    // never more than a disc across from his own
+    for (const q of nums) { const d = Math.hypot(q.x - q.cx, q.y - q.cy), m = r * 2.5; if (d > m) { q.x = q.cx + ((q.x - q.cx) * m) / d; q.y = q.cy + ((q.y - q.cy) * m) / d; } }
+    if (!moved) break;
+  }
+  for (const q of nums) {
+    // one moved off his disc, or partly on a team-mate's or an opponent's, sits on a tag of his own team's color
+    const on = (u) => Math.hypot(u.cx - Math.min(Math.max(u.cx, q.x - q.w / 2), q.x + q.w / 2), u.cy - Math.min(Math.max(u.cy, q.y - nh / 2), q.y + nh / 2)) < r;
+    const away = Math.hypot(q.x - q.cx, q.y - q.cy) > r * 0.2 || nums.some((u) => u !== q && on(u));
+    if (away) {
+      g.fillStyle = q.fill;
+      g.strokeStyle = 'rgba(255,255,255,.9)';
+      g.lineWidth = 1.2 * o.dpr;
+      g.beginPath(); g.rect(q.x - q.w / 2, q.y - nh / 2, q.w, nh); g.fill(); g.stroke();
+    }
+    g.fillStyle = '#fff';
+    g.fillText(q.n, q.x, q.y + r * 0.06);
+  }
   // names go on after every disc, so a team-mate's disc never covers one
   g.font = `600 ${Math.round(Math.max(10 * o.dpr, r * 0.82))}px "Avenir Next Condensed","Roboto Condensed",sans-serif-condensed,"Arial Narrow",sans-serif`;
   g.fillStyle = '#fff';

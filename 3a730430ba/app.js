@@ -10,6 +10,7 @@ import * as SD from './stood.js';
 import * as C from './career.js';
 import * as G from './growth.js';
 import * as M from './market.js';
+import { guideSeen, openGuide } from './guide.js';
 
 const $ = (q, el = document) => el.querySelector(q);
 const main = $('#main');
@@ -101,7 +102,7 @@ const keep = () => { if (S.game === 'career') saveCareer(); else store.set('team
 let warm = null, warmT = 0; // the AI coach's trial matches played ahead (warmNow, by kick-off)
 const careerOn = () => S.game === 'career' && Boolean(S.career);
 /** The kick-off bar's title: in a career the fixture, home or away, as the club page says it. */
-const kickTitle = (t) => { const nf = careerOn() && C.nextFixture(S.career); return nf ? `${nf.home ? 'Home to' : 'Away at'} ${nf.opp}` : `${t.name} v ${S.opp.name}`; };
+const kickTitle = (t) => { const nf = careerOn() && C.nextFixture(S.career); return nf ? `${vsText(nf)}` : `${t.name} v ${S.opp.name}`; };
 function saveCareer() {
   const c = S.career;
   if (!c) return;
@@ -230,7 +231,8 @@ function lookEditor(p) {
     if (cap) add('path', { d: cap, fill: L.hair, opacity: L.style === 'shaved' ? 0.75 : 1 });
     return svg;
   };
-  const redraw = () => box.replaceChildren(...parts());
+  // (a part left out is `undefined`, which replaceChildren would print as text: "undefined" under the hint, 5 Dec QA)
+  const redraw = () => box.replaceChildren(...parts().filter(Boolean));
   const sw = (list, k, label) => h('div.swatches', { role: 'group', 'aria-label': label }, list.map((col, i) => {
     const [hex, name] = Array.isArray(col) ? col : [col, `tone ${i + 1} of ${list.length}`];
     return h(`button.sw${l[k] === i ? '.on' : ''}`, { type: 'button', 'aria-label': `${label}: ${name}`, 'aria-pressed': String(l[k] === i), style: { background: hex }, onclick: () => set(k, i) });
@@ -259,6 +261,7 @@ function card(p0) {
     c?.players[p.id] ? condCard(c, p, false) : c && growthCard(c, p, false),
     h('div.attrs', {}, rows.map(([n, v]) => h('div.attr', {}, h('span', {}, n), h('span.track', {}, h('span.fill', { style: { width: `${Math.round(v * 100)}%` } })), h('span.num', {}, String(Math.round(v * 100)))))),
     p.made ? h('small.note', {}, home && home !== c?.club ? `A player the game made up for ${home}: not a real player, with no match data.` : 'A youngster the game made up for your academy: not a real player, with no match data.')
+      : p.est ? h('small.note', {}, 'A lower-division player: his name, number and position are real (his club\'s squad list); his abilities are our estimate from his division, not a rating.')
       : p.league !== 'Premier League' && h('small.note', {}, 'Abilities estimated from level, position, age and height. Only Premier League players have match data.'),
     lookEditor(p));
 }
@@ -358,12 +361,13 @@ function careerOpponent() {
   const nf = C.nextFixture(S.career);
   if (!nf) return;
   S.oppMode = 'club';
-  S.venue = nf.home ? 'home' : 'away';
+  S.venue = nf.neutral ? 'neutral' : nf.home ? 'home' : 'away';
   if (S.opp?.club === nf.opp) return;
   S.oppClub = nf.opp;
   // their squad as their summers have left it (the pack's before the first)
   S.opp = structuredClone(C.clubTeam(D, S.career, nf.opp));
   S.opp.club = nf.opp;
+  S.opp.est = Boolean(D.club.get(nf.opp)?.est);
   A.setPlan(D, S.opp, 'Own game');
   for (const [l, v] of Object.entries(S.team.instr)) if (v.startsWith('mark:')) delete S.team.instr[l];
 }
@@ -373,8 +377,8 @@ function viewScout() {
   const c = S.career, nf = C.nextFixture(c), o = S.opp, tb = C.table(c), at = (club) => C.ordinal(tb.findIndex((r) => r.club === club) + 1);
   main.replaceChildren(h('div.two.even', {},
     h('section.side', {},
-      h('h2', {}, `${nf.home ? 'At home to' : 'Away at'} ${o.name}`),
-      h('p.hint', {}, `${C.dateText(nf.day, nf.hour)}, round ${nf.r + 1} of ${nf.of}. Their usual shape and eleven, with an AI coach in charge: it scouts your team and picks its plan before kick-off.`),
+      h('h2', {}, vsText(nf, o.name)),
+      h('p.hint', {}, `${C.dateText(nf.day, nf.hour)}, ${nf.what.replace(/^Round/, 'round')}. ${o.est ? 'A lower-division side: the names, numbers and positions are real (their squad list), the level is our estimate from their division. ' : ''}Their usual shape and eleven, with an AI coach in charge: it scouts your team and picks its plan before kick-off.`),
       h('p.versus', {}, h('b', {}, S.team.name), ` ${lv(xiLv(S.team))} against `, h('b', {}, o.name), ` ${lv(xiLv(o))}: ${paper(xiLv(S.team), xiLv(o))}.`),
       tb[0].p > 0 && h('p.hint', {}, `In the table: you are ${at(c.club)}, they are ${at(o.name)}.`),
       h('p.hint', {}, 'Their men played the round before and had a normal week of training since.'),
@@ -612,7 +616,7 @@ async function kickOff(opts = {}) {
   try {
     const seed = opts.seed ?? ((Math.random() * 2 ** 31) | 0);
     // a career's men play as they are: tired, rusty or settled in his game (team.js toSetup reads cond)
-    if (c) { S.team.cond = C.condMap(D, c); S.opp.cond = C.oppCond(D, c, S.opp); }
+    if (c) { S.team.cond = C.condMap(D, c); S.team.chem = c.chem ?? {}; S.opp.cond = C.oppCond(D, c, S.opp); }
     let ai = S.opp, second = null, report = S.report;
     if (live) { ai = live.ai; second = live.second; report = live.report; } else if (opts.sameAi && S.match) { ai = S.match.ai; second = S.match.aiState.second; } else if (S.oppMode === 'ai' && S.oppLevel === 'easier') {
       report = { notes: ['It plays its own game without scouting you.'], tried: [] };
@@ -651,7 +655,7 @@ async function kickOff(opts = {}) {
   } catch (e) {
     toast(`The match could not start: ${e.message}`);
   } finally {
-    if (c) delete S.team.cond;
+    if (c) { delete S.team.cond; delete S.team.chem; }
     ov.remove();
   }
 }
@@ -671,7 +675,7 @@ function warmNow() {
   if (c && (!nf || c.phase !== 'matchday' || c.live?.fid === nf.i || C.unfit(D, c).length)) return;
   if (c) careerOpponent(); // what kick-off does first; a friendly's opponent is left as the coach sees it
   if (!S.opp) return;
-  if (c) { S.team.cond = C.condMap(D, c); S.opp.cond = C.oppCond(D, c, S.opp); }
+  if (c) { S.team.cond = C.condMap(D, c); S.team.chem = c.chem ?? {}; S.opp.cond = C.oppCond(D, c, S.opp); }
   try {
     const key = aiKey();
     if (warm?.key === key) return;
@@ -683,7 +687,7 @@ function warmNow() {
       .finally(() => { if (warm === p) background(false); });
     warm = p;
   } finally {
-    if (c) delete S.team.cond;
+    if (c) { delete S.team.cond; delete S.team.chem; }
   }
 }
 
@@ -1024,13 +1028,15 @@ function viewResult() {
 
 // ---------- career ----------
 const lgShort = (lg) => D.lgname(lg).replace(/ \(.*\)$/, '');
+/** The fixture in words: home to, away at, or against a club on a neutral ground. */
+const vsText = (nf, opp = nf.opp, up = true) => { const t = nf.neutral ? `against ${opp}, on a neutral ground` : `${nf.home ? 'home to' : 'away at'} ${opp}`; return up ? cap(t) : t; };
 const plural = (n, one, many = `${one}s`) => `${n.toLocaleString('en-US')} ${n === 1 ? one : many}`;
 const cap = (s) => s[0].toUpperCase() + s.slice(1);
 const daysTo = (n) => (n <= 0 ? 'today' : n === 1 ? 'tomorrow' : `in ${n} days`);
 const clubLevel = (name) => { const xs = (D.club.get(name)?.xi ?? []).map((id) => D.byId.get(id)?.level ?? 0); return xs.reduce((s, x) => s + x, 0) / (xs.length || 1); };
 const readSlot = (k) => store.get(`career:${k}`, null);
 const canOpen = (raw) => Boolean(C.canLoad(raw) && D.club.has(raw.club));
-function standing(c) { const tb = C.table(c), k = tb.findIndex((r) => r.club === c.club); return { tb, pos: k + 1, me: tb[k] }; }
+function standing(c) { const tb = C.table(c), k = tb.findIndex((r) => r.club === c.club); return { tb, pos: k + 1, me: tb[k] ?? { p: 0, pts: 0 } }; }
 /** How well a man knows the coach's game: what he knows of each principle, weighted by how much the plan leans on it. */
 function gameGrade(c, ps) { const w = C.weights(c.team), sum = w.reduce((s, x) => s + x, 0) || 1; return C.grade(w.reduce((s, x, k) => s + x * ps.fam[k], 0) / sum); }
 /** A man as his staff see him: coarse numbers and words over the values the model plays with (research section 5). */
@@ -1045,12 +1051,18 @@ function condCard(c, p, alone = true) {
     past.length > 0 && h('p', {}, `Earlier injuries with you: ${past.map((x) => `${C.injuryName(x.k)} ${C.dateText(x.day).replace(/^\w+ /, '')}, ${plural(x.days, 'day')} out`).join('; ')}.`),
     h('p', {}, 'Fresh ', h(`b.band-${now.band}`, {}, `${now.pct}%`), ' now', ko && [', ', h(`b.band-${ko.band}`, {}, `${ko.pct}%`), ' at kick-off'], `. ${cap(C.SHARP[C.sharpIdx(ps.sharp)])}, fitness ${C.fitWord(ps.fit)}.`),
     mindCard(c, p),
+    linksLine(c, p),
     h('table.grades', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Your game'), h('th', {}, 'Match'), h('th', {}, 'Drills'))),
       h('tbody', {}, C.PRINCIPLES.map((P, k) => { const g = C.grade(ps.fam[k]), d = C.grade(C.inDrills(ps.fam[k])); return h('tr', {}, h('td', {}, P.name), h(`td.g${g}`, { title: C.GRADE[g] }, g), h(`td.g${d}`, { title: C.GRADE[d] }, d)); }))),
     h('small.note', {}, `A knows it cold, B knows it well, C getting there, D learning it, E new to it; in drills a man looks better than he plays. This season: ${plural(ps.apps, 'match', 'matches')}, ${plural(ps.min, 'minute')}, ${plural(ps.goals, 'goal')}.`),
     alone && lookEditor(p));
 }
 const RISK = { low: 'ready', raised: 'monitor', high: 'rest' };
+/** His three closest links in the squad, in words: time on the pitch together, last season's and yours (no team bar). */
+function linksLine(c, p) {
+  const L = C.linksOf(D, c, p.id);
+  return L.length > 0 && h('p', {}, `Closest on the pitch: ${L.map((l) => `${last(l.name)} (${l.words})`).join(', ')}. ${C.chemOf(C.minutesTogether(D, c, p.id, L[0].id)) < 0.4 ? 'He is new to this group: time on the pitch together builds it.' : 'Time on the pitch together builds this.'}`);
+}
 const minText = (m) => (m < 0 ? 'out' : String(m));
 /** What he thinks: where he stands in the squad and what he expects, his confidence, his trust in you and its latest
  * causes, your word to him, and the one-to-ones. Words only: the numbers behind them stay hidden (research 4.5). */
@@ -1080,15 +1092,33 @@ function boardCard(c) {
 }
 /** A sacking ends the career: what happened, the record, and a way to start again. */
 function sackedCard(c) {
-  const s = c.sacked;
+  const s = c.sacked, w = s.weeks ?? 0, wait = (n) => () => { const k = C.waitWeeks(D, c, n); saveCareer(); drawRecord(); render(); toast(c.offers.length ? 'A club has called' : `${plural(k, 'week')} on: no call yet`); };
   return h('section.side.week.season', {},
     h('h3.first', {}, `Sacked, ${C.dateText(s.day)}`),
-    h('p.big', {}, `The board of ${c.club} have let you go`),
+    h('p.big', {}, `The board of ${s.club ?? c.club} have let you go`),
     h('p', {}, s.why),
     h('p', {}, `Your record in ${s.label}: won ${s.w}, drew ${s.d}, lost ${s.l}, goals ${s.gf}-${s.ga}, ${plural(s.pts, 'point')}.`),
-    c.seasons.length > 0 && h('p', {}, `Your seasons here before: ${c.seasons.map((x) => `${x.label} ${C.ordinal(x.pos)}`).join(', ')}.`),
-    h('p.hint', {}, 'This career is over. Offers from other clubs come in a later version; for now, start a new career at any club.'),
-    h('div.bar.wrap', {}, h('button.go', { onclick: () => { S.picker = true; go('club'); } }, 'Start a new career')));
+    historyLine(c),
+    c.offers?.length ? [h('h3', {}, c.offers.length > 1 ? 'Clubs that want you' : 'A club wants you'), c.offers.map((o, i) => offerCard(c, o, i))]
+      : h('p', {}, w ? `${plural(w, 'week')} out of work, ${C.dateText(c.day)}. No club has called yet.` : 'No club has called yet.'),
+    h('p.hint', {}, 'A club calls when its own coach goes and your record fits it: the better your seasons against their aims, the sooner and the bigger the club. About four in ten sacked coaches are back in a top flight within a year, six in ten within two (top flights, 2013-2024). While you wait, your old league plays on.'),
+    h('div.bar.wrap', {}, h('button', { onclick: wait(1) }, 'Wait a week'), h('button', { onclick: wait(26) }, c.offers?.length ? 'Wait for another club' : 'Wait until a club calls'),
+      h('button', { onclick: () => { S.picker = true; go('club'); } }, 'Start a new career')));
+}
+/** An offer: the club, its league, what its board would want, its budget, and the two answers. */
+function offerCard(c, o, i) {
+  const answer = (yes) => () => { yes ? C.takeOffer(D, c, i) : C.declineOffer(D, c, i); if (yes && c.phase === 'plan') openCareer(c); else { saveCareer(); drawRecord(); render(); } };
+  return h('div.offer', {},
+    h('p', {}, h('b', {}, o.club), ` (${lgShort(o.league)}, the ${C.ordinal(o.rank)} strongest of ${o.n}).`),
+    h('p', {}, `Their board would want you to ${o.aim} ${cap(o.budget)}.`),
+    h('div.bar.wrap', {}, h('button.go', { onclick: answer(true) }, `Take the ${o.club} job`), h('button', { onclick: answer(false) }, 'Turn it down')));
+}
+/** The career so far: each season's club and place. */
+function historyLine(c) {
+  const xs = c.seasons;
+  if (!xs.length) return null;
+  const clubs = new Set(xs.map((x) => x.club ?? c.club));
+  return h('p.hint', {}, `Your career: ${xs.map((x) => `${x.label}${clubs.size > 1 ? ` ${shortClub(x.club ?? c.club)}` : ''} ${x.sacked ? `sacked (${C.ordinal(x.pos)})` : C.ordinal(x.pos)}${x.cupWon ? `, ${x.cupName} winners` : ''}`).join('; ')}.`);
 }
 /** Who is out, with what, and the doctor's word on when he is back. */
 function injuryList(c) {
@@ -1118,7 +1148,8 @@ function settle() {
   if (!m || S.counted || !m.over || !nf || c.phase !== 'matchday' || S.matchFid !== nf.i || c.live?.fid !== nf.i) return false;
   S.counted = true;
   const top = c.inbox[0], { minutes, goals, acts } = C.minutesFrom(m.meta, m.base[0], m.mine);
-  C.applyMatch(D, c, { score: m.scoreAt(Infinity), minutes, goals, acts, injured: m.extraOut?.happened ?? [], rolled: c.live.rolled ?? [] });
+  const sc = m.scoreAt(Infinity);
+  C.applyMatch(D, c, { score: nf.neutral && !nf.home ? [sc[1], sc[0]] : sc, minutes, goals, acts, injured: m.extraOut?.happened ?? [], rolled: c.live.rolled ?? [] });
   S.after = [];
   for (const e of c.inbox) { if (e === top) break; S.after.push(e); }
   saveCareer();
@@ -1129,8 +1160,8 @@ function settle() {
 const careerAfter = () => h('div.after', {}, (S.after ?? []).slice().reverse().map((e) => h('p', {}, h('b', {}, e.text), e.why && ` ${e.why}`)));
 const fixtureLine = (c, nf) => {
   const tb = C.table(c), at = (club) => C.ordinal(tb.findIndex((r) => r.club === club) + 1);
-  return [h('p.fixture', {}, h('b', {}, `${nf.home ? 'Home to' : 'Away at'} ${nf.opp}`), h('span', {}, `${C.dateText(nf.day, nf.hour)}, ${daysTo(nf.day - c.day)}`)),
-    h('p.hint', {}, `Round ${nf.r + 1} of ${nf.of}. ${tb[0].p > 0 ? `You are ${at(c.club)}, they are ${at(nf.opp)}. ` : ''}Level of your eleven ${lv(xiLv(c.team))}, theirs ${lv(C.xiNow(D, c, C.clubTeam(D, c, nf.opp)))}: ${paper(xiLv(c.team), C.xiNow(D, c, C.clubTeam(D, c, nf.opp)))}.`)];
+  return [h('p.fixture', {}, h('b', {}, vsText(nf)), h('span', {}, `${C.dateText(nf.day, nf.hour)}, ${daysTo(nf.day - c.day)}`)),
+    h('p.hint', {}, `${nf.what}. ${tb[0].p > 0 && !nf.cup && tb.some((r) => r.club === nf.opp) ? `You are ${at(c.club)}, they are ${at(nf.opp)}. ` : ''}Level of your eleven ${lv(xiLv(c.team))}, theirs ${lv(C.xiNow(D, c, C.clubTeam(D, c, nf.opp)))}: ${paper(xiLv(c.team), C.xiNow(D, c, C.clubTeam(D, c, nf.opp)))}.`)];
 };
 const prepButtons = () => [h('button', { onclick: () => go('opponent') }, 'Scout them'), h('button', { onclick: () => go('team') }, 'Pick your team'), h('button', { onclick: () => go('tactics') }, 'Set instructions')];
 /** What the chosen week type does against a Balanced week, in the model's own numbers (5 Dec QA: "the five week
@@ -1172,7 +1203,7 @@ function planWeek(c, nf) {
     h('div.chips', { role: 'group', 'aria-label': 'Training week' }, Object.entries(C.TEMPLATES).map(([k, t]) => h(`button${c.template === k ? '.on' : ''}`, { 'aria-pressed': String(c.template === k), onclick: set(() => { c.template = k; }) }, t.name))),
     h('p.hint', {}, Tm.say),
     h('div.days', {}, shown, h('div.day.md', {}, h('span', {}, C.dateText(nf.day)), h('b', {}, `Match, ${nf.hour}:00`), bar(1))),
-    h('p.hint', {}, `Bars: each session's running, a match being the full bar.${days[0] === 'rec' ? ` The day after ${nf.r ? 'a match' : 'the last pre-season friendly'} the men who played recover; the others make up the running they missed.` : ''}`),
+    h('p.hint', {}, `Bars: each session's running, a match being the full bar.${days[0] === 'rec' ? ` The day after ${nf.n ? 'a match' : 'the last pre-season friendly'} the men who played recover; the others make up the running they missed.` : ''}`),
     weekTable(c),
     Tm.spread === 'plan' ? h('p.hint', {}, 'Match prep spreads the drill time over every principle your plan uses.') : [
       h('p.label', {}, 'Drills on (two at most)'),
@@ -1183,7 +1214,7 @@ function planWeek(c, nf) {
     h('table.grades', {}, h('thead', {}, h('tr', {}, h('th', {}, 'Principle'), h('th', {}, 'Now'), h('th', {}, 'At the match'))),
       h('tbody', {}, C.PRINCIPLES.map((P, k) => { const a = C.grade(now[k]), b = C.grade(f.fam[k]); return h(`tr${w[k] ? '' : '.unused'}`, {}, h('td', {}, P.name), h(`td.g${a}`, { title: C.GRADE[a] }, a), h(`td.g${b}`, { title: C.GRADE[b] }, b)); }))),
     h('p.hint', {}, 'A knows it cold, B knows it well, C getting there, D learning it, E new to it. Greyed: your plan does not use it, so it fades after two weeks.'),
-    h('div.bar.wrap', {}, h('button.go', { onclick: () => { C.train(D, c); saveCareer(); drawRecord(); render(); toast(`Training done. Match day: ${nf.home ? 'home to' : 'away at'} ${nf.opp}`); } }, g >= 6 && g <= 8 ? 'Train the week' : 'Train until match day')));
+    h('div.bar.wrap', {}, h('button.go', { onclick: () => { C.train(D, c); saveCareer(); drawRecord(); render(); toast(`Training done. Match day: ${vsText(nf, nf.opp, false)}`); } }, g >= 6 && g <= 8 ? 'Train the week' : 'Train until match day')));
 }
 function matchDay(c, nf) {
   const held = !liveMatch() && c.live?.fid === nf.i;
@@ -1199,16 +1230,20 @@ function seasonCard(c) {
   return h('section.side.week.season', {},
     h('h3.first', {}, `Season ${s.label} is over`),
     h('p.big', {}, `${C.ordinal(s.pos)} of ${s.of}, ${plural(s.pts, 'point')}`),
-    h('p', {}, s.champion === c.club ? h('b', {}, 'Champions!') : `Champions: ${s.champion}.`),
+    (s.titles?.length ? s.titles : [[null, s.champion]]).map(([n, w]) => h('p', {}, w === c.club ? h('b', {}, n ? `${n} champions!` : 'Champions!') : `${n ? `${n} champions` : 'Champions'}: ${w}.`)),
+    s.cupText && h('p', {}, s.cupWon ? h('b', {}, `${s.cupName} winners! `) : `${s.cupName}: `, s.cupWon ? s.cupText.replace(/^Won the [^,.]*[,.] ?/, '') : s.cupText),
     h('p', {}, `Won ${s.w}, drew ${s.d}, lost ${s.l}. Goals ${s.gf}-${s.ga}.`),
     s.scorers.length > 0 && h('p', {}, `Top scorers: ${s.scorers.map(([n, k]) => `${n} ${k}`).join(', ')}.`),
     s.minutes.length > 0 && h('p', {}, `Most minutes: ${s.minutes.map(([n, k]) => `${n} ${k.toLocaleString('en-US')}`).join(', ')}.`),
     s.debuts?.length > 0 && h('p', {}, `League debuts: ${nameText(s.debuts)}.`),
     h('p', {}, `How settled they were in your game by the end: ${g}, ${C.GRADE[g]}.`),
-    c.seasons.length > 1 && h('p.hint', {}, `Your seasons here: ${c.seasons.map((x) => `${x.label} ${C.ordinal(x.pos)}`).join(', ')}.`),
+    c.seasons.length > 1 && historyLine(c),
     h('p', {}, `Injuries: ${s.injuries ?? 0}.`),
     s.board && h('p', {}, h('b', {}, "The board's review: "), s.board.words),
-    c.end ? summerCard(c) : nextButton(c));
+    c.move ? h('p.notice', {}, `You have agreed to take over ${c.move.club} (${lgShort(c.move.league)}). Their board would want you to ${c.move.aim}`)
+      : c.offers?.length ? [h('h3', {}, c.offers.length > 1 ? 'Clubs that want you' : 'A club wants you'), h('p.hint', {}, `Take one and you move there for next season, your record with you; turn ${c.offers.length > 1 ? 'them' : 'it'} down and you stay at ${c.club}.`), c.offers.map((o, i) => offerCard(c, o, i))]
+      : null,
+    c.move ? nextButton(c) : c.end ? summerCard(c) : nextButton(c));
 }
 const nameText = (ns) => (ns.length > 1 ? `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}` : ns[0] ?? '');
 /** A man's row on the season's and the window's cards: his name opens his card (its own open state, so the squad list
@@ -1371,7 +1406,7 @@ function januaryCard(c) {
     h('div.summer', {}, windowCard(c))));
 }
 /** Starts the next season: what the coach left open in the summer his assistant decides now. */
-const nextButton = (c) => h('div.bar.wrap', {}, h('button.go', { onclick: () => { C.nextSeason(D, c); Object.assign(S, { opp: null, match: null, matchFid: null, after: null, open: null, sopen: null, winOpen: null }); saveCareer(); drawRecord(); render(); scrollTo(0, 0); } }, 'Start the next season'));
+const nextButton = (c) => h('div.bar.wrap', {}, h('button.go', { onclick: () => { const moving = Boolean(c.move); C.nextSeason(D, c); Object.assign(S, { opp: null, match: null, matchFid: null, after: null, open: null, sopen: null, winOpen: null }); if (moving) return openCareer(c); saveCareer(); drawRecord(); render(); scrollTo(0, 0); } }, c.move ? `Start at ${c.move.club}` : 'Start the next season'));
 function squadList(c) {
   const f = C.forecast(D, c), plan = c.phase === 'plan', rest = new Set(c.rest.map(Number));
   const labels = T.labels(D, c.team.formation), xi = labels.map((l) => c.team.slots[l]), bench = c.team.bench.filter(Boolean);
@@ -1410,22 +1445,38 @@ function inboxList(c) {
     c.inbox.length > 8 && h('button', { onclick: () => { S.inboxAll = !S.inboxAll; render(); } }, S.inboxAll ? 'Show fewer' : `Show all ${c.inbox.length}`));
 }
 function tableView(c) {
-  const tb = C.table(c), r = Math.max(-1, ...c.season.fixtures.filter((f) => f.s).map((f) => f.r)), last = c.season.fixtures.filter((f) => f.r === r);
-  const gd = (x) => `${x > 0 ? '+' : ''}${x}`;
+  const S0 = c.season, me = c.phase === 'sacked' ? null : c.club, played = S0.fixtures.filter((f) => f.s && f.cup == null);
+  const r = Math.max(-1, ...played.map((f) => f.r)), last = played.filter((f) => f.r === r), TB = C.tables(c), base = C.table(c);
+  const gd = (x) => `${x > 0 ? '+' : ''}${x}`, rank = new Map(base.map((x, k) => [x.club, k + 1]));
+  const one = (rows, split) => h('table.tb', {},
+    h('thead', {}, h('tr', {}, h('th.n', {}, ''), h('th.cl', {}, 'Club'), ['P', 'W', 'D', 'L'].map((x) => h('th.n', {}, x)), h('th.gd', {}, 'GD'), h('th.pts', {}, 'Pts'), h('th.form', {}, 'Form'))),
+    h('tbody', {}, rows.map((x, k) => h(`tr${x.club === me ? '.me' : ''}`, {}, h('td.n', {}, String(split ? rank.get(x.club) : k + 1)), h('td.cl', {}, x.club), [x.p, x.w, x.d, x.l].map((v) => h('td.n', {}, String(v))), h('td.gd', {}, gd(x.gf - x.ga)), h('td.pts', {}, String(x.pts)), h('td.form', {}, x.form.join(' '))))));
+  // after extra time the score is the 120 minutes'
+  const res = (f) => h(`div.res${f.h === me || f.a === me ? '.me' : ''}`, {}, h('span', {}, f.h), h('b', {}, `${f.s[0] + (f.et?.[0] ?? 0)}-${f.s[1] + (f.et?.[1] ?? 0)}${f.et ? ' aet' : ''}${f.pen ? ` (${f.pen[0]}-${f.pen[1]} pens)` : ''}`), h('span', {}, f.a));
+  const split = TB.length > 1 && base.length === TB.reduce((n, t) => n + t.rows.length, 0);
   return h('section.side.league', {},
-    h('h3.first', {}, `${lgShort(c.league)}, ${c.season.label}`),
-    c.season.note && h('p.hint', {}, c.season.note),
-    h('table.tb', {},
-      h('thead', {}, h('tr', {}, h('th.n', {}, ''), h('th.cl', {}, 'Club'), ['P', 'W', 'D', 'L'].map((x) => h('th.n', {}, x)), h('th.gd', {}, 'GD'), h('th.pts', {}, 'Pts'), h('th.form', {}, 'Form'))),
-      h('tbody', {}, tb.map((x, k) => h(`tr${x.club === c.club ? '.me' : ''}`, {}, h('td.n', {}, String(k + 1)), h('td.cl', {}, x.club), [x.p, x.w, x.d, x.l].map((v) => h('td.n', {}, String(v))), h('td.gd', {}, gd(x.gf - x.ga)), h('td.pts', {}, String(x.pts)), h('td.form', {}, x.form.join(' ')))))),
-    r >= 0 && h('details.round', {}, h('summary', {}, `Round ${r + 1} results`), last.map((f) => h(`div.res${f.h === c.club || f.a === c.club ? '.me' : ''}`, {}, h('span', {}, f.h), h('b', {}, `${f.s[0]}-${f.s[1]}`), h('span', {}, f.a)))));
+    h('h3.first', {}, `${lgShort(c.league)}, ${S0.label}`),
+    S0.note && h('p.hint', {}, S0.note),
+    TB.map((t) => [t.name && h('h3.group', {}, t.name), one(t.rows, split)]),
+    r >= 0 && h('details.round', {}, h('summary', {}, `Latest results, ${C.dateText(S0.rounds[r].day).replace(/^\w+ /, '')}`), last.map(res)),
+    cupView(c, res));
+}
+/** The cup: each round played, the coach's tie first. */
+function cupView(c, res) {
+  const S0 = c.season, K0 = S0.cup;
+  if (!K0) return null;
+  const done = K0.rounds.filter((R) => R.ties.length && R.ties.every((i) => S0.ties[i].w));
+  const me = c.phase === 'sacked' ? null : c.club, mine = (i) => S0.ties[i].hi === me || S0.ties[i].lo === me;
+  return h('details.round', {}, h('summary', {}, `${K0.name}${K0.winner ? `: won by ${K0.winner}` : done.length ? `, ${done.at(-1).name.toLowerCase()} played` : ', not started'}`),
+    h('p.hint', {}, K0.notes ? `${K0.notes} Final: ${K0.venue}.` : `Final: ${K0.venue}.`),
+    done.slice().reverse().map((R) => [h('h3.group', {}, R.name), R.ties.slice().sort((a, b) => mine(b) - mine(a)).map((i) => S0.ties[i].fx.map((x) => S0.fixtures[x]).filter((f) => f.s).map(res))]));
 }
 function viewClub() {
   const c = S.career, nf = C.nextFixture(c), { tb, pos, me } = standing(c), g = C.grade(c.settle), y = scrollY;
   const head = h('section.side.clubhead', {},
-    h('div.bar', {}, h('h2.clubname', {}, c.club), h('button', { onclick: () => { S.picker = true; go('club'); } }, 'Saves')),
-    h('p.sub', {}, `${lgShort(c.league)}, ${c.season.label}${me.p ? `: ${C.ordinal(pos)} of ${tb.length}, ${plural(me.pts, 'point')}` : ''}`),
-    h('p.hint', {}, 'How settled your eleven are in your game: ', h(`b.g${g}`, {}, `${g}, ${C.GRADE[g]}`), '.'));
+    h('div.bar', {}, h('h2.clubname', {}, c.phase === 'sacked' ? 'Out of work' : c.club), h('button', { onclick: () => { S.picker = true; go('club'); } }, 'Saves')),
+    c.phase === 'sacked' ? h('p.sub', {}, `Last club: ${c.sacked.club ?? c.club} (${lgShort(c.league)})`) : h('p.sub', {}, `${lgShort(c.league)}, ${c.season.label}${me?.p ? `: ${C.ordinal(pos)} of ${tb.length}, ${plural(me.pts, 'point')}` : ''}`),
+    c.phase !== 'sacked' && h('p.hint', {}, 'How settled your eleven are in your game: ', h(`b.g${g}`, {}, `${g}, ${C.GRADE[g]}`), '.'));
   if (c.phase === 'sacked') return main.replaceChildren(h('div.club', {}, h('div.col.wide', {}, head, sackedCard(c)), h('div.col', {}, inboxList(c), tableView(c)))), scrollTo(0, y);
   const top = c.phase === 'season-end' ? seasonCard(c) : c.phase === 'plan' ? planWeek(c, nf) : matchDay(c, nf);
   // January's window (stage 3b) under the week, between matches
@@ -1443,7 +1494,7 @@ function viewSaves() {
     if (!raw) return h('div.save.empty', {}, h('span', {}, `Slot ${k}: empty`));
     const ok = canOpen(raw), here = S.career?.slot === k;
     let text = 'A save this version cannot open';
-    if (ok) { const { tb, pos, me } = standing(raw); text = `${lgShort(raw.league)}, ${raw.season.label}: ${raw.phase === 'sacked' ? `sacked after ${plural(raw.sacked.p, 'match', 'matches')}` : raw.phase === 'season-end' ? `finished ${C.ordinal(pos)}` : me.p ? `${C.ordinal(pos)} of ${tb.length} after ${plural(me.p, 'match', 'matches')}` : 'before the first match'}`; }
+    if (ok) { const { tb, pos, me } = standing(raw.v === C.SCHEMA ? raw : C.load(D, structuredClone(raw))); text = `${lgShort(raw.league)}, ${raw.season.label}: ${raw.phase === 'sacked' ? `out of work, sacked by ${raw.sacked.club ?? raw.club}` : raw.phase === 'season-end' ? `finished ${C.ordinal(pos)}` : me.p ? `${C.ordinal(pos)} of ${tb.length} after ${plural(me.p, 'match', 'matches')}` : 'before the first match'}`; }
     return h('div.save', {}, h('div', {}, h('b', {}, ok ? raw.club : `Slot ${k}`), h('small', {}, text)),
       ok && h('button.go', { onclick: () => { if (here) { S.picker = false; return go('club'); } openCareer(C.load(D, raw)); } }, here ? 'Back to it' : 'Continue'),
       h('button', { onclick: () => {
@@ -1478,7 +1529,8 @@ function viewSaves() {
 const FRESH = () => ({ step: 'team', sel: null, opp: null, oppMode: 'ai', oppLevel: 'even', oppLeague: '', oppClub: 'Real Madrid', venue: 'neutral', match: null, matchFid: null, report: null, replay: null, counted: false, mode: undefined, phase: undefined, manSel: null, filters: { q: '', league: '', club: '', pos: '', sort: 'level' }, more: null, moreFor: null, after: null, picker: false, open: null });
 const parked = {};
 function openCareer(c, show = true) {
-  Object.assign(S, FRESH(), { career: c, team: c.team, step: 'club' });
+  // a career opened or a club taken over: the old club's window card state does not carry over
+  Object.assign(S, FRESH(), { career: c, team: c.team, step: 'club', winOpen: null, sopen: null });
   c.team.board ??= {};
   saveCareer();
   drawRecord();
@@ -1527,7 +1579,7 @@ function render() {
     if (S.career.phase === 'season-end' && (S.step === 'opponent' || S.step === 'tactics')) { S.step = 'club'; toast('The season is over: start the next one at the club'); return render(); }
     if (S.step === 'match' && !S.match) {
       const nf = C.nextFixture(S.career);
-      return main.replaceChildren(h('section.side.center', {}, h('h2', {}, 'No match on'), h('p.hint', {}, nf ? `Next: ${nf.home ? 'home to' : 'away at'} ${nf.opp}, ${C.dateText(nf.day, nf.hour)}.` : 'The season is over.'), h('button.go', { onclick: () => go('club') }, 'To the club')));
+      return main.replaceChildren(h('section.side.center', {}, h('h2', {}, 'No match on'), h('p.hint', {}, nf ? `Next: ${vsText(nf, nf.opp, false)}, ${C.dateText(nf.day, nf.hour)}.` : 'The season is over.'), h('button.go', { onclick: () => go('club') }, 'To the club')));
     }
   }
   if (S.step === 'team') viewTeam();
@@ -1540,7 +1592,7 @@ function drawRecord() {
   const el = $('#record');
   if (S.game === 'career') {
     const c = S.career, st = c && standing(c);
-    el.textContent = !c ? '' : c.phase === 'sacked' ? `${c.season.label}: sacked` : c.phase === 'season-end' ? `${c.season.label}: ${C.ordinal(st.pos)}` : st.me.p ? `${C.ordinal(st.pos)}, ${plural(st.me.pts, 'point')}` : c.season.label;
+    el.textContent = !c ? '' : c.phase === 'sacked' ? 'Out of work' : c.phase === 'season-end' ? `${c.season.label}: ${C.ordinal(st.pos)}` : st.me.p ? `${C.ordinal(st.pos)}, ${plural(st.me.pts, 'point')}` : c.season.label;
     return;
   }
   const r = store.get('record', [0, 0, 0]);
@@ -1549,6 +1601,7 @@ function drawRecord() {
 }
 for (const b of document.querySelectorAll('#steps button')) b.addEventListener('click', () => { if (D) { S.picker = false; go(b.dataset.step); } });
 for (const b of document.querySelectorAll('[data-game]')) b.addEventListener('click', () => setGame(b.dataset.game));
+$('#help').addEventListener('click', () => openGuide());
 
 /** The friendly's team as it was left (team-now), cleaned of men the pack no longer has. */
 function friendlyTeam() {
@@ -1583,8 +1636,11 @@ async function boot() {
   S.team = friendlyTeam();
   S.sel = firstGap(S.team);
   window.game = { S, D, career: { C, sim } };
-  if (store.get('career:open', null)?.on) return setGame('career');
-  drawRecord();
-  go('team');
+  if (store.get('career:open', null)?.on) setGame('career');
+  else {
+    drawRecord();
+    go('team');
+  }
+  if (!guideSeen()) openGuide({ first: true }); // a browser's first visit: what each step does, once
 }
 boot();

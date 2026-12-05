@@ -195,13 +195,16 @@ const tendOf = (p) => ({
   ...(p.foot === 'right' ? { foot: 1 } : p.foot === 'left' ? { foot: -1 } : {}),
 });
 // time together (decision 8): 1 - exp(-minutes / 1500) at 76 minutes a 2025/26 start shared, for each pair of the
-// eleven and bench that D.starts can tell; the engine plays the rest as a typical pair (`CHEM_MID`)
-const pairsOf = (D, ids) => {
+// eleven and bench that D.starts can tell; the engine plays the rest as a typical pair (`CHEM_MID`). chem (career
+// only, stage 3c): the career's minutes together on top; a man signed from another club starts at none with the
+// squad; a pair the lineups cannot tell starts as the typical pair (CHEM_MID .34, about 623 minutes) plus the career's
+const pairsOf = (D, ids, chem = null) => {
   const men = ids.map((id) => D.byId.get(id)).filter(Boolean);
   const pairs = [];
   men.forEach((a, i) => men.slice(i + 1).forEach((b) => {
-    const s = D.starts?.(a, b);
-    if (s != null) pairs.push([a.id, b.id, Math.round(1000 * (1 - Math.exp((-s * 76) / 1500))) / 1000]);
+    const s = D.starts?.(a, b), m = chem ? chem[a.id < b.id ? `${a.id}|${b.id}` : `${b.id}|${a.id}`] ?? 0 : 0;
+    const mins = s != null ? s * 76 + m : !chem ? null : a.club !== b.club ? m : m > 0 ? 623 + m : null;
+    if (mins != null) pairs.push([a.id, b.id, Math.round(1000 * (1 - Math.exp(-mins / 1500))) / 1000]);
   }));
   return pairs.length ? { pairs } : {};
 };
@@ -218,6 +221,6 @@ export function toSetup(D, t, { ai = false, name = t.name } = {}) {
     active: HABITS, formation: t.formation, ai_coach: ai, manual_subs: !ai,
     board: boardSetup(labels(D, t.formation), t.board),
     bench: t.bench.filter(Boolean).map((id) => { const p = D.byId.get(id); return man(p, p.role, 'None'); }),
-    ...pairsOf(D, [...D.formations[t.formation].map(([l]) => t.slots[l]), ...t.bench.filter(Boolean)]),
+    ...pairsOf(D, [...D.formations[t.formation].map(([l]) => t.slots[l]), ...t.bench.filter(Boolean)], t.chem ?? null),
   };
 }

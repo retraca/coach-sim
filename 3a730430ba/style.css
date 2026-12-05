@@ -14,6 +14,9 @@ h3 { font: 700 18px/1.2 var(--cond); margin-top: 18px; }
 button, select, input { font: inherit; color: inherit; }
 button, select, input[type="search"], .name { min-height: 40px; border: 1.5px solid var(--rule); border-radius: 6px; background: #fff; padding: 6px 12px; }
 button { cursor: pointer; font-weight: 600; }
+/* a phone's finger: 44px tap targets (Apple HIG), the squad rows' buttons included */
+@media (max-width: 700px) { main button:not(.sw), main select, main summary, main .srow .sname, main .srow .rest, main .cond .talks button, main .srow .picks button,
+  main .result summary { min-height: 44px; } }
 button:hover:not(:disabled) { border-color: var(--ink); }
 select { max-width: 100%; padding-right: 8px; }
 .go { background: var(--whistle); border-color: var(--ink); color: var(--ink); font-weight: 700; padding: 8px 20px; }
@@ -27,6 +30,8 @@ nav button { border: 0; border-radius: 0; background: none; color: #b9d0c8; bord
 nav button.on { color: #fff; border-bottom-color: var(--whistle); }
 nav button:hover:not(.on) { color: #fff; }
 #record { font: 600 16px/1 var(--cond); color: #b9d0c8; white-space: nowrap; }
+#help { flex: 0 0 auto; width: 32px; min-height: 32px; padding: 0; border: 1.5px solid #3d5f55; border-radius: 50%; background: none; color: #b9d0c8; font: 700 17px/1 var(--cond); }
+#help:hover { color: #fff; border-color: #b9d0c8; }
 
 main { max-width: 1440px; margin: 0 auto; padding: 16px 20px 40px; }
 .loading { padding: 80px 0; text-align: center; font: 600 20px/1.3 var(--cond); }
@@ -286,6 +291,21 @@ button.link:hover { text-decoration: underline; }
 .overlay { position: fixed; inset: 0; background: rgba(18, 49, 42, .72); display: grid; place-items: center; padding: 16px; z-index: 10; }
 .sheet { background: var(--enamel); border-radius: 8px; padding: 24px; width: min(440px, 100%); }
 .sheet progress { width: 100%; height: 12px; accent-color: var(--marker); }
+/* the guide (guide.js): a native dialog whose inside scrolls, so a drag on the scrollbar never counts as a tap on the shade */
+dialog.guide { border: 0; padding: 0; border-radius: 8px; background: var(--enamel); color: var(--ink); width: min(560px, calc(100% - 24px)); max-height: calc(100% - 24px); overflow: hidden; }
+dialog.guide[open] { display: flex; flex-direction: column; }
+dialog.guide::backdrop { background: rgba(18, 49, 42, .72); }
+.gin { position: relative; overflow: auto; overscroll-behavior: contain; padding: 22px 24px 0; }
+.gin h2 { margin: 0 44px 6px 0; }
+.gin .lead { margin: 0; }
+.gin h3 { margin: 18px 0 4px; }
+.gin ol, .gin ul { margin: 0; padding-left: 22px; }
+.gin li { margin: 7px 0; }
+.gin li::marker { font-weight: 700; }
+.gin li b { display: block; font: 700 17px/1.2 var(--cond); }
+.gin .hint { margin: 16px 0 0; }
+.gin .x { position: absolute; top: 12px; right: 12px; width: 40px; min-height: 40px; padding: 0; border: 0; background: none; color: var(--soft); font-size: 26px; line-height: 1; }
+.gin .end { position: sticky; bottom: 0; display: flex; justify-content: flex-end; padding: 12px 0 20px; background: var(--enamel); }
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 6px; font-weight: 600; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 20; max-width: calc(100vw - 32px); }
 #toast.show { opacity: 1; }
 
@@ -411,7 +431,7 @@ button.link.inline { width: auto; min-height: 32px; color: var(--cobalt); text-d
 .loans li { padding: 6px 0; border-bottom: 1px solid var(--steel); }
 .window summary { cursor: pointer; min-height: 36px; padding-top: 4px; }
 .window summary b { font: 700 18px/1.2 var(--cond); }
-.others summary, .round summary { cursor: pointer; font-weight: 600; min-height: 36px; padding-top: 8px; }
+.others summary, .round summary { cursor: pointer; font-weight: 600; min-height: 44px; padding-top: 10px; box-sizing: border-box; }
 .inj { list-style: none; margin: 4px 0 0; padding: 0; }
 .inj li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding: 6px 0; border-bottom: 1px solid var(--steel); }
 .inj span { color: var(--red); font-weight: 600; }
@@ -429,10 +449,17 @@ button.link.inline { width: auto; min-height: 32px; color: var(--cobalt); text-d
 .tb .form { width: 92px; text-align: left; padding-left: 10px; font: 600 14px/1.2 var(--cond); letter-spacing: .5px; }
 .tb .cl { text-align: left; padding-left: 8px; overflow-wrap: anywhere; }
 .tb tr.me td { background: #fdf3bd; font-weight: 700; }
-.res { display: grid; grid-template-columns: minmax(0, 1fr) 44px minmax(0, 1fr); gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--steel); }
+.res { display: grid; grid-template-columns: minmax(0, 1fr) minmax(44px, max-content) minmax(0, 1fr); gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--steel); }
 .res span:first-child { text-align: right; }
+/* a long one-word club (Stenhousemuir) beside a score with pens breaks rather than spill on a phone */
+.res span { overflow-wrap: anywhere; hyphens: auto; }
 .res b { text-align: center; }
 .res.me { font-weight: 700; }
+.res b { max-width: 9.5em; }
+h3.group { margin: 12px 0 0; font: 700 15px/1.2 var(--cond); color: var(--soft); text-transform: uppercase; letter-spacing: .5px; }
+.offer { border: 1.5px solid var(--rule); border-radius: 8px; background: #fff; padding: 10px 12px; margin: 8px 0; }
+.offer p { margin: 0 0 6px; }
+.season .bar button, .offer button { min-height: 44px; }
 .saves { max-width: 720px; margin: 0 auto; }
 .save { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--steel); }
 .save small { display: block; color: var(--soft); }
@@ -454,6 +481,7 @@ button.link.inline { width: auto; min-height: 32px; color: var(--cobalt); text-d
   #record { order: 1; margin-left: auto; font-size: 14px; }
   #record .rl { display: none; }
   #record .rs { display: inline; }
+  #help { order: 1; width: 30px; min-height: 30px; font-size: 16px; }
   /* the club on a phone: one column, what to do first, then what happened, then the squad and the table */
   .club { flex-direction: column; align-items: stretch; gap: 10px; }
   .club > .col { display: contents; }
@@ -553,3 +581,16 @@ button.link.inline { width: auto; min-height: 32px; color: var(--cobalt); text-d
   .kickbar { padding: 6px 12px; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; scroll-behavior: auto !important; } }
+/* a finger needs 44 px (5 Dec QA on a phone: Friendly and Career 30 px tall, magnets 34, 2D/3D/TV 36-42, kit swatches 30,
+   replay Skip 36). Real height where there is room; the magnets keep their 34 px disc and get an invisible 5 px rim,
+   since a bigger disc would crowd the board. .modes clips its buttons, so they grow for real. */
+@media (pointer: coarse) {
+  .modes button { min-height: 44px; }
+  .tools3d button, .replay3d button { min-height: 44px; min-width: 44px; }
+  .swatches { gap: 6px; }
+  button.sw { width: 44px; height: 44px; }
+  .magnet::before { content: ''; position: absolute; inset: -5px; }
+  #help { position: relative; }
+  #help::before { content: ''; position: absolute; inset: -7px; }
+  button.link.inline { min-height: 44px; } /* the inbox's "Open the window" (stage 3b) read 34 px on a phone */
+}

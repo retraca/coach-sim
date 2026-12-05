@@ -1,0 +1,317 @@
+// A season's shape (career stage 3c): every stage of the league's real format and the domestic cup on one calendar,
+// and the step that plays the other matches up to the coach's next one, settles ties (extra time and shootouts) and
+// makes the next stage or draws the next cup round once the one before is done. Plain data and pure functions over
+// a context the career passes (scores, extra time and shootouts from club strength), so careercheck.mjs plays it
+// headless. Formats: formats.js; cups: the pack's `cups` (tools/players/cup_squads.py). (P) published, (E) estimate.
+import * as F from './formats.js';
+
+const DAY_MS = 864e5;
+export const dayOf = (y, m, d) => Math.round(Date.UTC(y, m - 1, d) / DAY_MS);
+export const parts = (day) => { const t = new Date(day * DAY_MS); return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate(), w: t.getUTCDay() }; };
+/** International windows (month-day, E from the 2026/27 pattern): no league round on these Saturdays. */
+export const WINDOWS = [[901, 908], [1006, 1013], [1110, 1117], [321, 328], [601, 612]];
+export const inRanges = (day, list) => { const p = parts(day), md = p.m * 100 + p.d; return list.some(([a, b]) => (a <= b ? md >= a && md <= b : md >= a || md <= b)); };
+const TABLE = new Set(['rr', 'split', 'groups', 'div']);
+
+// ---------- the calendar ----------
+/** Saturdays at 15:00 from the start, skipping international windows and winter breaks, with a few midweek rounds
+ * (20:00) as the Premier League has (5 of 38), so some weeks give 3 days to recover instead of 7. avoid(day): a day
+ * the league keeps off (within two days of a cup match, E). */
+export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null, windows = true } = {}) {
+  let sat = dayOf(y, m, d);
+  const blocked = (day) => inRanges(day, [...(windows ? WINDOWS : []), ...breaks]);
+  // later seasons open on the nearest Saturday, before a window rather than after it: weekdays drift a day a year,
+  // and always moving on had a Bundesliga season open two weeks late
+  sat += ((6 - parts(sat).w + 3) % 7) - 3;
+  while (blocked(sat)) sat -= 7;
+  const M = mids ?? Math.round((R * 5) / 38), mid = new Map();
+  for (let i = 0; i < M; i++) mid.set(Math.round(R * (0.3 + (0.6 * (i + 0.5)) / M)), i);
+  const out = [];
+  for (let r = 0; r < R; r++) {
+    if (mid.has(r) && r > 0 && out[r - 1].hour === 15) {
+      // only between two league Saturdays, never just before an international window or a break, nor near a cup match
+      const day = out[r - 1].day + (mid.get(r) % 2 ? 4 : 3);
+      if (!blocked(sat) && !avoid(day)) { out.push({ day, hour: 20 }); continue; }
+      mid.set(r + 1, mid.get(r));
+    }
+    while (blocked(sat) || avoid(sat)) sat += 7;
+    out.push({ day: sat, hour: 15 });
+    sat += 7;
+  }
+  return out;
+}
+/** Knockout weeks after the last round: a two-legged round on the Wednesday (20:00) and the Saturday, a single match on
+ * the Saturday (E: the real play-offs mostly keep this rhythm). */
+function koWeeks(last, legsList, breaks, avoid, windows = true) {
+  const blocked = (day) => inRanges(day, [...(windows ? WINDOWS : []), ...breaks]) || avoid(day);
+  let sat = last + ((6 - parts(last).w + 7) % 7 || 7);
+  return legsList.map((legs) => {
+    while (blocked(sat) || (legs === 2 && (avoid(sat - 3) || sat - 3 <= last + 2))) sat += 7;
+    const out = legs === 2 ? [{ day: sat - 3, hour: 20 }, { day: sat, hour: 15 }] : [{ day: sat, hour: 15 }];
+    last = sat;
+    sat += 7;
+    return out;
+  });
+}
+/** A real cup date moved k years on, kept on its weekday (a Wednesday round stays a Wednesday). */
+function moved(s, k) {
+  const [y, m, d] = s.split('-').map(Number), w0 = parts(dayOf(y, m, d)).w;
+  let x = dayOf(y + k, m, d);
+  x += ((w0 - parts(x).w + 10) % 7) - 3;
+  return x;
+}
+/** MLS: the 2027 U.S. Open Cup runs April to October, past the sprint season (February to May), so the sprint has no
+ * cup; from 2027/28 (July to May) the cup is played inside the season on these Wednesdays (E: the federation has not
+ * said how the cup fits the new calendar). */
+const MLS_CUP = ['2027-09-15', '2027-10-20', '2028-03-15', '2028-04-12', '2028-04-26'];
+function cupPlan(def, league, yi) {
+  if (!def?.name || !def.rounds?.length) return null;
+  let shift = (def.shift ?? 0) + yi, rows = def.rounds;
+  if (league === 'MLS') {
+    if (yi === 0) return null;
+    rows = rows.map((r, k) => [r[0], MLS_CUP[k] ?? r[1], ...r.slice(2)]);
+    shift = yi - 1;
+  }
+  return rows.map(([name, date, legs, et, pens, neutral, home]) => ({ name, legs, et, pens, neutral, home, days: [].concat(date).map((s) => moved(s, shift)) }));
+}
+/** How many rounds a table stage takes. */
+function countOf(st, clubs) {
+  const rr = (k, legs) => (k % 2 ? k : k - 1) * legs;
+  if (st.kind === 'rr') return rr(clubs.length, st.legs);
+  if (st.kind === 'split') return Math.max(...st.groups.map(([, k]) => rr(k, st.legs)));
+  return F.stageRounds(st, clubs).rounds.length;
+}
+
+// ---------- the plan ----------
+/** A season: o = { league, yi (the league's season index from the career's first), clubs (the dice's order), meta
+ * (career.js LEAGUES: start, legs, breaks), cup (the pack's cup, or null), po (second-tier clubs for relegation
+ * play-offs, best first), enter (the cup's entrants per round: [[club, ...], ...]) }. */
+export function plan(o) {
+  const stages = F.stagesOf(o.league, o.yi, o.meta.legs ?? 2).filter((s) => s.kind !== 'po' || (o.po?.length ?? 0) >= s.places.length);
+  const [y, m, d] = F.startOf(o.league, o.yi, o.meta.start), breaks = o.meta.breaks ?? [];
+  const cup = cupPlan(o.cup, o.league, o.yi), cupDays = cup ? cup.flatMap((r) => r.days) : [];
+  const avoid = (day) => cupDays.some((x) => Math.abs(x - day) <= 2);
+  const raw = [], add = (s) => raw.push(s) - 1;
+  let last = null;
+  for (let i = 0; i < stages.length;) {
+    const st = stages[i];
+    if (TABLE.has(st.kind)) {
+      // a run of table stages on one calendar (the split follows on the next Saturday); a stage with its own start
+      // (the Clausura) begins a new run
+      let j = i;
+      const R = [];
+      while (j < stages.length && TABLE.has(stages[j].kind) && (j === i || !stages[j].start)) R.push(countOf(stages[j++], o.clubs));
+      let at = [y, m, d];
+      if (st.start && last != null) {
+        const [mm, dd] = st.start.split('-').map(Number), p = parts(last);
+        at = dayOf(p.y, mm, dd) > last ? [p.y, mm, dd] : [p.y + 1, mm, dd];
+      }
+      // cup weekends push league Saturdays on: more league rounds move midweek until the run ends no later than it
+      // would without the cup (the real leagues do the same; E how many)
+      const nR = R.reduce((s, x) => s + x, 0), opt = { mids: st.mids, windows: st.windows !== false };
+      const end0 = schedule(...at, nR, breaks, () => false, opt).at(-1).day;
+      let cal = schedule(...at, nR, breaks, avoid, opt);
+      for (let M = opt.mids ?? Math.round((nR * 5) / 38); cal.at(-1).day > end0 && M < nR / 3;) cal = schedule(...at, nR, breaks, avoid, { ...opt, mids: ++M });
+      let k = 0;
+      for (let s = i; s < j; s++) stages[s].slots = cal.slice(k, (k += R[s - i])).map(add);
+      last = cal.at(-1).day;
+      i = j;
+    } else {
+      const wk = koWeeks(last, st.kind === 'po' ? [2] : st.legs, breaks, avoid, st.windows !== false);
+      st.slots = wk.map((legs) => legs.map(add));
+      last = wk.at(-1).at(-1).day;
+      i++;
+    }
+  }
+  const cupRounds = cup?.map((r) => ({ ...r, slots: r.days.map((day) => add({ day, hour: [0, 5, 6].includes(parts(day).w) ? 15 : 20 })), ties: [], days: undefined }));
+  // one calendar in time order: fixtures point at a slot by index
+  const order = raw.map((s, i) => [s.day * 24 + s.hour, i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]), at = new Map(order.map(([, i], k) => [i, k]));
+  const re = (x) => (Array.isArray(x) ? x.map(re) : at.get(x));
+  for (const st of stages) st.slots = re(st.slots);
+  for (const r of cupRounds ?? []) r.slots = re(r.slots);
+  // a round's number inside its table, for "Round 5 of 38": the run's rounds counted on
+  const of = {};
+  for (const st of stages) if (TABLE.has(st.kind)) { st.n0 = of[st.t] ?? 0; of[st.t] = st.n0 + st.slots.length; }
+  const S = {
+    league: o.league, yi: o.yi, clubs: [...o.clubs].sort(), order: o.clubs, rounds: order.map(([, i]) => raw[i]), stages: stages.map((s) => ({ ...s, made: false, ties: [] })), of,
+    fixtures: [], ties: [], groups: [], tt: 0, po: (o.po ?? []).slice(0, 3),
+    cup: cupRounds ? { name: o.cup.name, venue: o.cup.venue ?? null, notes: o.cup.notes ?? '', rounds: cupRounds, enter: o.enter ?? [], at: 0, bye: [], done: false, winner: null } : null,
+  };
+  return S;
+}
+
+// ---------- reading it ----------
+const when = (S, f) => S.rounds[f.r].day * 24 + S.rounds[f.r].hour;
+/** A club's next unplayed match (league, knockout or cup), earliest first; null when it has none made yet. */
+export function nextOf(S, club) {
+  let best = null, bt = Infinity;
+  S.fixtures.forEach((f, i) => { if (!f.s && (f.h === club || f.a === club)) { const t = when(S, f); if (t < bt) { bt = t; best = i; } } });
+  return best == null ? null : { i: best, f: S.fixtures[best] };
+}
+/** What a match is, in words: "Round 5 of 38", "Apertura Liguilla, semi-final, second leg", "FA Cup, fourth round". */
+export function whatOf(S, f) {
+  const leg = (T) => (T && S.fixtures[T.fx[0]] !== f && T.fx.length > 1 ? ', second leg' : T?.fx.length > 1 ? ', first leg' : '');
+  if (f.cup != null) { const T = S.ties[f.tie]; return `${S.cup.name}, ${S.cup.rounds[f.cup].name.toLowerCase()}${leg(T)}`; }
+  const st = S.stages[f.st];
+  if (st.kind === 'po') return `Relegation play-off${leg(S.ties[f.tie])}`;
+  if (st.kind === 'ko') return `${st.name}, ${st.rounds[f.k]}${leg(S.ties[f.tie])}`;
+  const n = st.n0 + f.k + 1, of = S.of[st.t];
+  return `Round ${n} of ${of}${st.name && (st.kind === 'split' || S.stages.some((x, i) => i !== f.st && TABLE.has(x.kind) && x.t !== st.t)) ? ` (${st.name})` : ''}`;
+}
+/** The league table that counts now: the current tournament's (Apertura or Clausura), split into its groups once the
+ * league has split. */
+export const tableOf = (S) => F.standings(S, S.tt);
+/** The season's ranking table: one table, or the year's aggregate for leagues of two tournaments (E: Liga MX and
+ * Argentina rank a year by it for their own purposes, P, so a coach's season is read the same way). */
+export const yearTable = (S) => (S.stages.some((s) => (s.t ?? 0) > 0) ? F.aggregate(S) : F.standings(S, 0));
+/** The play-off and cup winners of a finished season: [what, club]. */
+export function winners(S) {
+  const out = [];
+  for (const st of S.stages) if (st.kind === 'ko' && st.ties.length === st.slots.length) { const T = S.ties[st.ties.at(-1)[0]]; if (T?.w) out.push([st.name, T.w]); }
+  if (S.cup?.winner) out.push([S.cup.name, S.cup.winner]);
+  return out;
+}
+/** How far a club went in the cup: the index of the round it went out in, the round count when it won it, null when it
+ * was never in. */
+export function cupRun(S, club) {
+  const C = S.cup;
+  if (!C) return null;
+  if (C.winner === club) return C.rounds.length;
+  for (let k = C.rounds.length - 1; k >= 0; k--) for (const i of C.rounds[k].ties) { const T = S.ties[i]; if (T.hi === club || T.lo === club) return T.w && T.w !== club ? k : k + (T.w ? 1 : 0); }
+  return C.enter.some((xs) => xs.includes(club)) ? 0 : null;
+}
+
+// ---------- making stages and draws ----------
+function addFx(S, f) { S.fixtures.push({ s: null, ...f }); return S.fixtures.length - 1; }
+function makeTable(S, si, clubs) {
+  const st = S.stages[si];
+  let order = clubs;
+  if (st.kind === 'split') order = F.standings(S, st.t).map((r) => r.club);
+  const { rounds, groups } = F.stageRounds(st, clubs, order);
+  if (groups) S.groups.push({ t: st.t, kind: st.kind, groups, si });
+  rounds.forEach((pairs, k) => pairs.forEach(([h, a]) => addFx(S, { r: st.slots[k], h, a, t: st.t, st: si, k })));
+  S.tt = st.t;
+}
+/** A knockout tie: hi is the higher seed, at home in the second leg (or the one match); fx its fixtures. */
+function addTie(S, tie, legs, slots, base) {
+  const T = S.ties.push({ ...tie, fx: [], w: null }) - 1, { hi, lo } = tie;
+  const fx = legs === 2 ? [[lo, hi], [hi, lo]] : [[hi, lo]];
+  fx.forEach(([h, a], l) => S.ties[T].fx.push(addFx(S, { ...base, r: slots[l], h, a, tie: T, ...(tie.n && l === legs - 1 ? { n: 1 } : {}) })));
+  return T;
+}
+function makeKo(S, si, k, pairs) {
+  const st = S.stages[si], legs = st.legs[k], last = k === st.slots.length - 1;
+  st.ties[k] = pairs.map(([hi, lo]) => addTie(S, { hi, lo, et: Boolean(st.et?.[k]), pens: Boolean(st.et?.[k]), st: si, k, ...(st.neutral && last ? { n: 1 } : {}) }, legs, st.slots[k], { t: st.t, st: si, k }));
+}
+function makeStage(S, si, clubs) {
+  const st = S.stages[si];
+  st.made = true;
+  if (TABLE.has(st.kind)) return makeTable(S, si, clubs);
+  if (st.kind === 'ko') {
+    const g = S.groups.filter((x) => x.t === st.t && x.kind !== 'split').at(-1)?.groups ?? null, seeds = F.koSeeds(st, S, g);
+    st.seeds = seeds.flat();
+    return makeKo(S, si, 0, F.bracket(seeds));
+  }
+  // the relegation play-off: the club at each place against a second-tier club, the top-flight club at home in the
+  // second leg (E), extra time and penalties (P)
+  const tb = F.standings(S, st.t);
+  st.ties[0] = st.places.map((p, j) => addTie(S, { hi: tb[p - 1].club, lo: S.po[j], et: true, pens: true, st: si, k: 0 }, 2, st.slots[0], { t: st.t, st: si, k: 0 }));
+}
+const stageDone = (S, si) => {
+  const st = S.stages[si];
+  if (!st.made) return false;
+  if (TABLE.has(st.kind)) return S.fixtures.every((f) => f.st !== si || f.tie != null || f.s);
+  return st.ties.length === st.slots.length && st.ties.every((r) => r.every((i) => S.ties[i].w));
+};
+/** A cup round's draw: the survivors and this round's entrants, as many ties as bring the next round to its size (the
+ * rest through on a bye, at random, E), the venue by the cup's rule. */
+function drawCup(S, k, clubs, ctx) {
+  const C = S.cup, R = C.rounds.length, r = C.rounds[k], a = [...clubs];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(ctx.rnd() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  // each round's full size, back from the final's two: the winners of round k and round k+1's entrants fill round k+1
+  const late = (j) => C.enter[j]?.length ?? 0, N = [2];
+  for (let j = R - 2; j >= 0; j--) N.unshift(2 * Math.max(1, N[0] - late(j + 1)));
+  const target = k === R - 1 ? 1 : N[k + 1] - late(k + 1), n = Math.max(0, Math.min(Math.floor(a.length / 2), a.length - target));
+  C.bye = a.slice(2 * n);
+  for (let i = 0; i < n; i++) {
+    let [x, y] = [a[2 * i], a[2 * i + 1]];
+    const tx = ctx.tier(x), ty = ctx.tier(y);
+    // lower: the lower-division club hosts; higher: the stronger club hosts; drawn: the first out of the hat
+    if (r.home === 'lower' && tx !== ty && tx < ty) [x, y] = [y, x];
+    if (r.home === 'higher' && (ty < tx || (ty === tx && (ctx.str[y] ?? 0) > (ctx.str[x] ?? 0)))) [x, y] = [y, x];
+    // the tie's hi is the club at home in the one match or the second leg
+    const [hi, lo] = r.legs === 2 ? [y, x] : [x, y];
+    r.ties.push(addTie(S, { hi, lo, et: Boolean(r.et), pens: Boolean(r.pens), cup: k, ...(r.neutral ? { n: 1 } : {}) }, r.legs, r.slots, { cup: k }));
+  }
+  C.at = k + 1;
+}
+/** Makes whatever the matches played so far allow: the next stage, the next knockout round, the next cup draw. */
+function generate(S, ctx) {
+  for (let si = 0; si < S.stages.length; si++) {
+    const st = S.stages[si];
+    if (!st.made) { if (si > 0 && !stageDone(S, si - 1)) break; makeStage(S, si, S.order); return true; }
+    if (st.kind === 'ko' && st.ties.length < st.slots.length) {
+      const cur = st.ties.at(-1).map((i) => S.ties[i]);
+      if (!cur.every((T) => T.w)) break;
+      const seed = (x) => st.seeds.indexOf(x);
+      makeKo(S, si, st.ties.length, F.nextPairs(cur.map((T) => T.w), seed));
+      return true;
+    }
+    if (!stageDone(S, si)) break;
+  }
+  const C = S.cup;
+  if (C && !C.done) {
+    const k = C.at, prev = k > 0 ? C.rounds[k - 1].ties.map((i) => S.ties[i]) : [];
+    if (prev.every((T) => T.w)) {
+      const alive = [...C.bye, ...prev.map((T) => T.w)];
+      if (k === C.rounds.length) { C.done = true; C.winner = alive[0] ?? null; return true; }
+      drawCup(S, k, [...alive, ...(C.enter[k] ?? [])], ctx);
+      return true;
+    }
+  }
+  return false;
+}
+
+// ---------- settling ties ----------
+const flip = (x) => x && [x[1], x[0]];
+const orient = (f, hi) => (f.h === hi ? { s: f.s, et: f.et, pen: f.pen } : { s: flip(f.s), et: flip(f.et), pen: flip(f.pen) });
+/** Who goes through, once a tie's legs are in. A level tie gets its extra time and shootout from ctx (club strength for
+ * the other clubs; the coach's own come from his match first, career.js). */
+export function finishTie(S, T, ctx) {
+  if (T.w) return true;
+  const fx = T.fx.map((i) => S.fixtures[i]);
+  if (fx.some((f) => !f.s)) return false;
+  const last = fx.at(-1), res = () => F.tieWinner(T.hi, T.lo, fx.map((f) => orient(f, T.hi)), { et: T.et, pens: T.pens });
+  let r = res();
+  if (!r && T.et && !last.et) { last.et = ctx.extra(last.h, last.a, last); r = res(); }
+  if (!r) { last.pen = ctx.pens(last.h, last.a); r = res(); }
+  Object.assign(T, { w: r.w, how: r.how, agg: r.agg });
+  return true;
+}
+/** The tie a coach's match decides, if it is the last leg and the tie stands level: 'et' when extra time is next,
+ * 'pens' when penalties are, null otherwise. */
+export function levelAfter(S, f) {
+  if (f.tie == null) return null;
+  const T = S.ties[f.tie], fx = T.fx.map((i) => S.fixtures[i]);
+  if (fx.at(-1) !== f || fx.some((x) => !x.s)) return null;
+  const r = F.tieWinner(T.hi, T.lo, fx.map((x) => orient(x, T.hi)), { et: T.et, pens: T.pens });
+  return r ? null : T.et && !f.et ? 'et' : 'pens';
+}
+
+// ---------- playing on ----------
+/** Plays every other match before the club's next one (or before `until`, in hours), settles the ties, makes the next
+ * stages and draws, and stops at the club's next match. club null plays the whole season (or to `until`). */
+export function settle(S, club, ctx, until = Infinity) {
+  for (let g = 0; g < 50000; g++) {
+    for (const T of S.ties) if (!T.w) finishTie(S, T, ctx);
+    if (generate(S, ctx)) continue;
+    const mine = club ? nextOf(S, club) : null, lim = Math.min(until, mine ? when(S, mine.f) : Infinity);
+    let best = Infinity;
+    for (const f of S.fixtures) if (!f.s && f.h !== club && f.a !== club) { const t = when(S, f); if (t < best) best = t; }
+    if (!(best < lim)) return mine;
+    for (const f of S.fixtures) if (!f.s && f.h !== club && f.a !== club && when(S, f) === best) f.s = ctx.score(f.h, f.a, f);
+  }
+  throw new Error('season did not settle');
+}
+/** Whether the whole season is played: every stage, every tie, the cup. */
+export const over = (S) => S.fixtures.every((f) => f.s) && S.stages.every((_, i) => stageDone(S, i)) && (!S.cup || S.cup.done);

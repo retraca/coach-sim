@@ -439,23 +439,27 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
       const off = 0.3 * want.C;
       want.at.x = clamp(x, b.x - 52.5 - off, b.x - 52.5 + off);
       want.pos.x = 0.55 * want.at.x;
-      // a corner on a phone held upright: the taker, the goal mouth and the box in one frame (5 Dec QA: the frame was the
-      // flag and the stand, the box off it)
+      // a corner on a phone held upright: the taker, the goal mouth and the six-yard box in one frame (5 Dec QA: the
+      // frame was the flag and the stand, the box off it). From 10-16 m higher and 29-32 m across, so the stand behind
+      // the goal takes 14% of it (it took 30% from 40 m up at 34 m across), and the taker a step behind the flag and
+      // the six-yard box stay inside 90% of the half-frame; from the far flag the whole box fits too
       if (ck && tall) {
-        const gx = ck.x > 52.5 ? 52.5 : -52.5;
-        want.at.set(gx * (ck.y < 34 ? 0.97 : 0.9), 0, 34 - (ck.y + 34) / 2); // a near flag is drawn wide of the box
-        want.pos.x = 0.55 * want.at.x;
-        want.C = 34;
+        const gx = ck.x > 52.5 ? 52.5 : -52.5, near = ck.y < 34;
+        want.at.set(gx * (near ? 0.92 : 0.84), 0, near ? 19.5 : 5);
+        want.pos.set(0.55 * want.at.x, near ? 56 : 50, 58);
+        want.C = near ? 29 : 32;
       }
-      // on its side the frame is short: the flag to the six-yard box is 43 m deep, so it is set halfway (5 Dec QA)
+      // on its side the frame is short: the flag to the six-yard box is 43 m deep. Set nearer the box and 52-56 m
+      // across, the whole box is in and the stand behind the goal takes 15% of it (28% set halfway at 54 m)
       if (ck && thin) {
-        const gx = ck.x > 52.5 ? 52.5 : -52.5;
-        want.at.set(gx * 0.9, 0, ck.y < 34 ? 17 : -12);
+        const gx = ck.x > 52.5 ? 52.5 : -52.5, near = ck.y < 34;
+        want.at.set(gx * (near ? 0.84 : 0.72), 0, near ? 13 : -1);
         want.pos.x = 0.55 * want.at.x;
-        want.C = 54;
+        want.C = near ? 52 : 56;
       }
-      // play near this side tilts the camera only until the near touchline reaches the foot of the frame
-      for (let k = 0; k < 3; k++) {
+      // play near this side tilts the camera only until the near touchline reaches the foot of the frame (not at a
+      // corner set for a phone: the taker stands on that line)
+      for (let k = 0; k < 3 && !cf; k++) {
         const foot = want.pos.z - reach(want.pos, want.at, want.C, asp)[0];
         if (foot <= 35.5) break;
         want.at.z -= foot - 35.5;
@@ -498,6 +502,16 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
         s = want.C / 53;
         xc = ck.x > 52.5 ? 22 : -22;
         zt = ck.y < 34 ? 16 : -10;
+      }
+      // a corner on a wider screen: the whole box and the taker in one frame. Across it backs off to 51 m a unit of
+      // aspect (76.5 m at 3:2, was 70), set so the goal line sits 37% of that from the middle; the box and the taker
+      // then stay inside 91% of the half-frame (5 Dec QA: the pull toward the ball dragged it to the flag, and the box
+      // was whole at none of 26 corners)
+      if (ck && !tall && !thin) {
+        want.C = Math.max(want.C, 51 * asp);
+        s = want.C / 53;
+        xc = (ck.x > 52.5 ? 1 : -1) * (52.5 - 0.37 * want.C);
+        zt = ck.y < 34 ? 13 : -2;
       }
       // upright on a phone steeper (72 degrees, was 57): the frame is tall, and from 57 degrees its top reached 52 m
       // ahead, so near an end a third of it was the stand behind the goal (5 Dec QA, 390x844). The look point slides
@@ -563,8 +577,8 @@ export function open(host, m, { look = () => ({}), who = null, phone = false } =
       }
       // tactical eases after the ball over 0.6 s, so a long ball left the frame: 5 Dec QA, phone held upright, the ball
       // was off it in 2.9-9.8% of the fast-ball frames. A ball past EDGE_TOP of the half-width or half-height pulls the
-      // camera along the ground toward it, either way.
-      if (view.mode === 'top' && !view.replay && !fc && !cf) {
+      // camera along the ground toward it, either way. Not at a corner: those frames hold the taker already.
+      if (view.mode === 'top' && !view.replay && !fc && !ck) {
         cam.updateProjectionMatrix();
         cam.updateMatrixWorld();
         v.set(b.x - 52.5, b.z, 34 - b.y).project(cam);

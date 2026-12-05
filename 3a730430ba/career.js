@@ -5,8 +5,12 @@ import { ASKS } from './asks.js';
 import { HABITS, emptyTeam, fillBench, fillSlots, fit, fromClub, labels, suit, xiLevel } from './team.js';
 import * as G from './growth.js';
 import * as M from './market.js';
+import * as SE from './season.js';
+import * as F from './formats.js';
+import * as K from './cup.js';
+import * as J from './jobs.js';
 
-export const SCHEMA = 5; // 2: injuries (stage 1); 3: confidence, trust, promises and the board (stage 2); 4: seasons that change the squad (stage 3a); 5: transfers, loans and the windows (stage 3b); load() migrates 1-4
+export const SCHEMA = 6; // 2: injuries (stage 1); 3: confidence, trust, promises and the board (stage 2); 4: seasons that change the squad (stage 3a); 5: transfers, loans and the windows (stage 3b); 6: real formats, cups, offers and chemistry (stage 3c); load() migrates 1-5
 export const SLOTS = [1, 2, 3];
 
 // ---------- principles ----------
@@ -60,9 +64,8 @@ const who = (D, id) => D.byId.get(Number(id));
 const names = (D, ids) => { const n = ids.map((id) => surname(who(D, id)?.name ?? '?')); return n.length > 3 ? `${n.slice(0, 3).join(', ')} and ${n.length - 3} more` : n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n.at(-1)}` : n[0] ?? ''; };
 
 // ---------- leagues and the calendar ----------
-/** Start Saturdays and formats, from the 2026/27 (or calendar 2027) season articles (research 2.5). Where the real
- * format splits the table or the date has no source, the note says what we play instead. */
-const REGULAR = 'Regular phase only: the split into championship and relegation groups is not in yet.';
+/** Start Saturdays, from the 2026/27 (or calendar 2027) season articles (research 2.5); each league's format (splits,
+ * play-offs, short tournaments) is in formats.js. Where the date has no source, the note says so. */
 export const LEAGUES = {
   'Premier League': { start: '2026-08-22' },
   'La Liga': { start: '2026-08-15', note: 'Start date assumed.' },
@@ -73,68 +76,27 @@ export const LEAGUES = {
   'Primeira Liga': { start: '2026-08-08', note: 'Start date assumed.' },
   'Brasileirão': { start: '2027-01-30' },
   Eredivisie: { start: '2026-08-08', note: 'Start date assumed.' },
-  'Liga Profesional': { start: '2027-01-23', legs: 1, note: 'Regular phase only: one table of 30, everyone plays everyone once; the Apertura and Clausura groups and play-offs are not in yet.' },
-  MLS: { start: '2027-02-20', legs: 1, note: 'Regular phase only: one table of 30, everyone plays everyone once; conferences and play-offs are not in yet.' },
-  'Liga MX': { start: '2026-07-18', note: 'Regular phase only: Apertura and Clausura as one table, no play-offs.' },
+  'Liga Profesional': { start: '2027-01-23' },
+  MLS: { start: '2027-02-20', breaks: [[1213, 206]] }, // the winter break of the July-to-May seasons from 2027/28 (P: mid December to early February; the days E)
+  'Liga MX': { start: '2026-07-18' },
   'J1 League': { start: '2026-08-08', note: 'Assumed double round robin and start date.' },
   HNL: { start: '2026-08-01', legs: 4, breaks: [[1221, 122]] },
   Ekstraklasa: { start: '2026-07-25', breaks: [[1220, 130]] },
-  Superliga: { start: '2026-07-25', breaks: [[1207, 212]], note: REGULAR },
+  Superliga: { start: '2026-07-25', breaks: [[1207, 212]] },
   Allsvenskan: { start: '2027-04-03' },
   'Süper Lig': { start: '2026-08-15' },
   'Russian Premier League': { start: '2026-07-25', breaks: [[1207, 226]] },
-  'Austrian Bundesliga': { start: '2026-08-01', breaks: [[1213, 205]], note: REGULAR },
-  'Swiss Super League': { start: '2026-07-25', legs: 3, breaks: [[1220, 116]], note: 'Regular phase only: 33 rounds; the split into two groups of six is not in yet.' },
+  'Austrian Bundesliga': { start: '2026-08-01', breaks: [[1213, 205]] },
+  'Swiss Super League': { start: '2026-07-25', breaks: [[1220, 116]] },
   Eliteserien: { start: '2027-03-13' },
-  'Czech First League': { start: '2026-07-25', breaks: [[1220, 129]], note: REGULAR },
+  'Czech First League': { start: '2026-07-25', breaks: [[1220, 129]] },
   'Saudi Pro League': { start: '2026-08-15' },
-  'Super League Greece': { start: '2026-08-22', breaks: [[1221, 103]], note: 'Regular phase only: the play-offs and play-outs are not in yet.' },
-  'Scottish Premiership': { start: '2026-08-01', legs: 3, note: 'Regular phase only: 33 rounds; the split into two groups of six is not in yet.' },
+  'Super League Greece': { start: '2026-08-22', breaks: [[1221, 103]] },
+  'Scottish Premiership': { start: '2026-08-01' },
 };
-/** International windows (month-day, E from the 2026/27 pattern): no league round on these Saturdays. Winter breaks
- * above are E too, except the Bundesliga, Russian, Swiss and Greek ones (research 2.5). */
-const WINDOWS = [[901, 908], [1006, 1013], [1110, 1117], [321, 328], [601, 612]];
-/** Circle method: club 0 stays, the rest turn one place a round. Venues alternate round to round; leg 2 mirrors leg 1. */
-function roundRobin(clubs, legs) {
-  const a = clubs.length % 2 ? [...clubs, null] : [...clubs], n = a.length, one = [];
-  for (let r = 0; r < n - 1; r++) {
-    const pairs = [];
-    for (let i = 0; i < n / 2; i++) {
-      let x = a[i], y = a[n - 1 - i];
-      if (i === 0 ? r % 2 : i % 2) [x, y] = [y, x];
-      if (x && y) pairs.push([x, y]);
-    }
-    one.push(pairs);
-    a.splice(1, 0, a.pop());
-  }
-  const out = [];
-  for (let l = 0; l < legs; l++) for (const pairs of one) out.push(pairs.map(([x, y]) => (l % 2 ? [y, x] : [x, y])));
-  return out;
-}
-/** Saturdays at 15:00 from the start, skipping international windows and winter breaks, with a few midweek rounds
- * (20:00) as the Premier League has (5 of 38), so some weeks give 3 days to recover instead of 7. */
-function schedule(y, m, d, R, breaks) {
-  let sat = dayOf(y, m, d);
-  const blocked = (day) => { const p = parts(day), md = p.m * 100 + p.d; return [...WINDOWS, ...breaks].some(([a, b]) => (a <= b ? md >= a && md <= b : md >= a || md <= b)); };
-  // later seasons open on the nearest Saturday, before a window rather than after it: weekdays drift a day a year,
-  // and always moving on had a Bundesliga season open two weeks late
-  sat += ((6 - parts(sat).w + 3) % 7) - 3;
-  while (blocked(sat)) sat -= 7;
-  const M = Math.round((R * 5) / 38), mid = new Map();
-  for (let i = 0; i < M; i++) mid.set(Math.round(R * (0.3 + (0.6 * (i + 0.5)) / M)), i);
-  const out = [];
-  for (let r = 0; r < R; r++) {
-    if (mid.has(r) && r > 0 && out[r - 1].hour === 15) {
-      // only between two league Saturdays, never just before an international window or a break
-      if (!blocked(sat)) { out.push({ day: out[r - 1].day + (mid.get(r) % 2 ? 4 : 3), hour: 20 }); continue; }
-      mid.set(r + 1, mid.get(r));
-    }
-    while (blocked(sat)) sat += 7;
-    out.push({ day: sat, hour: 15 });
-    sat += 7;
-  }
-  return out;
-}
+/** International windows and the calendar's Saturdays: season.js (E from the 2026/27 pattern). Winter breaks above are
+ * E too, except the Bundesliga, Russian, Swiss and Greek ones (research 2.5). */
+const WINDOWS = SE.WINDOWS;
 /** Why the coach's club has 10 days or more without a league match (null for a normal gap); a two-week gap with no
  * word looked like a missing match in the 5 Dec QA. */
 export function breakOf(c, from, to) {
@@ -157,17 +119,52 @@ function strengthsNow(D, c) {
   const all = lv.flat(), mu = mean(all), sd = Math.sqrt(mean(all.map((x) => (x - mu) ** 2))) || 1;
   return { str: Object.fromEntries(clubs.map((x, i) => [x, (mean(lv[i]) - mu) / sd])), lv: [mu, sd] };
 }
-const labelOf = (c, idx) => { const [y, m] = (LEAGUES[c.league]?.start ?? '2026-08-15').split('-').map(Number); return m >= 6 ? `${y + idx}/${String((y + idx + 1) % 100).padStart(2, '0')}` : String(y + idx); };
-function buildSeason(D, c, idx) {
-  const meta = LEAGUES[c.league] ?? {}, [y, m, d] = (meta.start ?? '2026-08-15').split('-').map(Number);
-  const rnd = mulberry(c.seed + idx * 7919), clubs = D.clubs.filter((x) => x.league === c.league).map((x) => x.name).sort();
+/** A season's name from the league's own season index (yi: its dates; c.idx counts the career's seasons, for ages). */
+const labelOf = (c, yi) => F.labelFor(c.league, yi, LEAGUES[c.league]?.start ?? '2026-08-15');
+/** The cup's lower-division clubs this pack can field (data.js made their men; a club whose squad could not be read is
+ * not in the pool). */
+const cupPool = (D, league) => (D.cups?.[league]?.pool ?? []).map(([n]) => n).filter((n) => D.club.get(n)?.est);
+const TABLE_KINDS = new Set(['rr', 'split', 'groups', 'div']);
+/** A season of the league: its stages (formats.js), its cup with the clubs that enter each round (the strongest of the
+ * top flight enter late where the cup says so, E: the real late entrants are the clubs in Europe or the Super Cup,
+ * which the strongest stand for), and the second-tier clubs for its relegation play-offs (E: the strongest of the
+ * cup's second-tier pool, standing in for the real second tier's play-off side). yi: the league's season index. */
+function buildSeason(D, c, idx, yi = idx) {
+  const meta = LEAGUES[c.league] ?? {};
+  const rnd = mulberry(c.seed + idx * 7919 + (c.jobs?.length > 1 ? c.jobs.length * 104729 : 0)), clubs = D.clubs.filter((x) => x.league === c.league).map((x) => x.name).sort();
   for (let i = clubs.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [clubs[i], clubs[j]] = [clubs[j], clubs[i]]; }
-  const rounds = roundRobin(clubs, meta.legs ?? 2);
+  const st = idx > 0 && c.others ? strengthsNow(D, c) : strengths(D, c.league), [mu, sd] = st.lv, pool = cupPool(D, c.league), tier = {};
+  for (const n of pool) { const x = D.club.get(n); st.str[n] = (mean(x.xi.map((i) => who(D, i)?.level ?? 0)) - mu) / sd; tier[n] = Math.max(2, x.tier ?? 3); }
+  const def = D.cups?.[c.league] ?? null, enter = [];
+  if (def) {
+    const top = (def.top?.length ? def.top : clubs).filter((n) => st.str[n] != null).sort((a, b) => st.str[b] - st.str[a] || a.localeCompare(b));
+    let used = 0;
+    for (const [n, k] of def.late ?? []) { (enter[k] ??= []).push(...top.slice(used, used + n)); used += n; }
+    enter[0] = [...(enter[0] ?? []), ...top.slice(used), ...pool];
+    for (let k = 0; k < enter.length; k++) enter[k] ??= [];
+  }
+  const po = pool.filter((n) => tier[n] === 2).sort((a, b) => st.str[b] - st.str[a]);
+  const S = SE.plan({ league: c.league, yi, clubs, meta, cup: def, po, enter });
+  return Object.assign(S, { idx, label: labelOf(c, yi), note: [meta.note, F.formatWords(c.league, yi, clubs.length)].filter(Boolean).join(' '), ...st, tier });
+}
+/** What season.js needs to play the other matches: the career's dice, club strength (a neutral ground has no home
+ * edge), extra time from strength (cup.js), and shootouts from each side's takers and keeper. */
+export function ctxOf(D, c) {
+  const S = c.season, str = (x) => S.str[x] ?? 0;
   return {
-    idx, label: labelOf(c, idx), note: meta.note ?? '',
-    clubs: [...clubs].sort(), rounds: schedule(y + idx, m, d, rounds.length, meta.breaks ?? []),
-    fixtures: rounds.flatMap((pairs, r) => pairs.map(([h, a]) => ({ r, h, a, s: null }))), ...(idx > 0 && c.others ? strengthsNow(D, c) : strengths(D, c.league)),
+    rnd: () => rand(c), str: S.str, tier: (x) => S.tier?.[x] ?? 1,
+    score: (h, a, f) => scoreOf(c, str(h), str(a), f?.n),
+    extra: (h, a) => K.extraTime((l) => poisson(c, l), str(h), str(a)),
+    pens: (h, a) => { const x = sideOf(D, c, h), y = sideOf(D, c, a); return K.shootout(() => rand(c), x.men, y.men, x.keeper, y.keeper).pen; },
   };
+}
+/** A club's eleven as shootout takers, with their abilities now. */
+const sideOf = (D, c, name, ids = xiIds(D, name === c.club ? c.team : clubTeam(D, c, name))) => K.takersOf(D, ids, (p) => viewOf(D, c, p.id)?.a ?? p.a);
+/** Plays the other matches up to now; when the coach's next match waits on them (a draw, the next stage), on to it. */
+function advance(D, c) {
+  const S = c.season, ctx = ctxOf(D, c), club = c.phase === 'sacked' ? null : c.club;
+  SE.settle(S, club, ctx, c.now);
+  if (club && !SE.nextOf(S, club) && !SE.over(S)) SE.settle(S, club, ctx);
 }
 
 // ---------- the career ----------
@@ -301,46 +298,54 @@ function bodyOf(D, id, day) { const gk = who(D, id)?.role === 'GK'; return { gk,
 export function newCareer(D, { league, club, slot = 1, seed = Math.floor(Math.random() * 2 ** 31) }) {
   guessAges(D);
   const c = { v: SCHEMA, slot, seed, league, club, idx: 0, rng: seed >>> 0, template: 'balanced', focus: null, rest: [], team: fromClub(D, club), players: {}, inbox: [], seasons: [], live: null, settle: 0, phase: 'plan', promises: [], made: [], end: null, others: null, gone: [], debuts: [], loans: {}, abroad: {}, tw: null };
+  c.jobs = [{ club, league, label: null }];
+  c.chem = {};
+  c.offers = [];
   c.season = buildSeason(D, c, 0);
+  c.jobs[0].label = c.season.label;
   c.board = newBoard(D, c);
   c.day = c.season.rounds[0].day - 7;
   c.now = c.day * 24 + 10;
   for (const p of D.club.get(club)?.squad ?? []) c.players[p.id] = newPlayer(D, p.id, c.day, c);
   c.settle = planFam(D, c);
-  const n = c.season.fixtures.filter((f) => f.h === club || f.a === club).length;
-  event(c, `You take charge of ${club}.`, `${c.season.label}: ${n} league matches in the ${D.lgname(league).replace(/ \(.*\)$/, '')}, the first on ${dateText(c.season.rounds[0].day)}.${c.season.note ? ` ${c.season.note}` : ''}`);
-  event(c, `The board's aim for the season: ${c.board.aim.say}`, `They judge you on results after your first ${HONEYMOON} matches, and meet you after the 6th and the 12th.`);
+  advance(D, c);
+  startWords(D, c, `You take charge of ${club}.`);
   return c;
+}
+/** The season's opening words: the format, the first match, the board's aims. */
+function startWords(D, c, head) {
+  const nf = nextFixture(c), n = leagueGames(c);
+  event(c, head, `${c.season.label}: ${n} league matches in the ${D.lgname(c.league).replace(/ \(.*\)$/, '')}${nf ? `, the first on ${dateText(nf.day)}` : ''}.${c.season.note ? ` ${c.season.note}` : ''}`);
+  event(c, `The board's aim for the season: ${c.board.aim.say}`, `They judge you on results after your first ${HONEYMOON} matches, and meet you after the 6th and the 12th.`);
+  if (c.board.cup) event(c, `In the ${c.season.cup.name} they want you to ${c.board.cup.say.charAt(0).toLowerCase()}${c.board.cup.say.slice(1)}`, `${c.board.cup.why} ${c.season.cup.notes ?? ''}`.trim());
+}
+/** The coach's league matches this season (the table stages' rounds he plays; knockouts and the cup not counted). */
+function leagueGames(c) {
+  const S = c.season;
+  let n = 0;
+  for (const st of S.stages) if (TABLE_KINDS.has(st.kind)) n += st.made ? S.fixtures.filter((f) => f.st === S.stages.indexOf(st) && f.tie == null && (f.h === c.club || f.a === c.club)).length : st.slots.length;
+  return n;
 }
 // day: when it happened (injuries and returns inside a block of training days carry their own day, not the block's first)
 function event(c, text, why = '', day = c.day) { c.inbox.unshift({ day, text, why }); if (c.inbox.length > 120) c.inbox.length = 120; }
 
-/** The coach's next league match, or null when the season is over. */
+/** The coach's next match (league, knockout or cup), or null when he has none left this season. what: the match in
+ * words ("Round 5 of 38", "FA Cup, fourth round"); n: his matches played so far this season. */
 export function nextFixture(c) {
-  const fs = c.season.fixtures;
-  for (let i = 0; i < fs.length; i++) {
-    const f = fs[i];
-    if (f.s || (f.h !== c.club && f.a !== c.club)) continue;
-    const R = c.season.rounds[f.r];
-    return { i, f, r: f.r, day: R.day, hour: R.hour, home: f.h === c.club, opp: f.h === c.club ? f.a : f.h, of: c.season.rounds.length };
-  }
-  return null;
+  const S = c.season, x = S && SE.nextOf(S, c.club);
+  if (!x) return null;
+  const { i, f } = x, R = S.rounds[f.r];
+  return { i, f, r: f.r, day: R.day, hour: R.hour, home: f.h === c.club, opp: f.h === c.club ? f.a : f.h, what: SE.whatOf(S, f), cup: f.cup != null, tie: f.tie != null ? S.ties[f.tie] : null, neutral: Boolean(f.n),
+    n: S.fixtures.filter((g) => g.s && (g.h === c.club || g.a === c.club)).length };
 }
-export function table(c) {
-  const rows = new Map(c.season.clubs.map((club) => [club, { club, p: 0, w: 0, d: 0, l: 0, gf: 0, ga: 0, pts: 0, form: [] }]));
-  for (const f of c.season.fixtures) {
-    if (!f.s) continue;
-    const [x, y] = f.s, H = rows.get(f.h), A = rows.get(f.a);
-    H.gf += x; H.ga += y; A.gf += y; A.ga += x;
-    for (const [row, o] of [[H, Math.sign(x - y)], [A, Math.sign(y - x)]]) {
-      row.p++;
-      row[o > 0 ? 'w' : o ? 'l' : 'd']++;
-      row.pts += o > 0 ? 3 : o ? 0 : 1;
-      row.form.push(o > 0 ? 'W' : o ? 'L' : 'D');
-    }
-  }
-  return [...rows.values()].map((r) => ({ ...r, form: r.form.slice(-5) }))
-    .sort((a, b) => b.pts - a.pts || b.gf - b.ga - (a.gf - a.ga) || b.gf - a.gf || a.club.localeCompare(b.club));
+/** The league table that counts now (the current tournament; after a split, its groups in order). */
+export const table = (c) => SE.tableOf(c.season);
+/** The season's tables as the page shows them: [{ name, rows }], one per split group, zone, conference or division, or
+ * the one table. */
+export function tables(c) {
+  const S = c.season, tb = table(c), G0 = [...S.groups].reverse().find((g) => g.t === S.tt);
+  if (!G0) return [{ name: null, rows: tb }];
+  return G0.groups.map(([name, g]) => ({ name: name || null, rows: G0.kind === 'split' ? tb.filter((r) => g.includes(r.club)) : F.groupTable(S, S.tt, g.filter((x) => S.clubs.includes(x))) }));
 }
 export const ordinal = (n) => `${n}${[, 'st', 'nd', 'rd'][(n % 100 >> 3) ^ 1 && n % 10] || 'th'}`;
 
@@ -790,12 +795,18 @@ export function condMap(D, c) {
   const nf = nextFixture(c), t = nf ? nf.day * 24 + nf.hour : c.now;
   return Object.fromEntries(Object.entries(c.players).map(([id, ps]) => [id, { phys: physOf(ps, t), speed: speedOf(ps), mastery: ps.fam.map((m) => Math.round(m * buy(ps) * 1000) / 1000), emax: emax(ps), dev: devFor(D, c, id) }]));
 }
+/** A club's last played match's slot ({day, hour}), or null. */
+function lastMatch(S, club) {
+  let best = null;
+  for (const f of S.fixtures) if (f.s && (f.h === club || f.a === club)) { const R = S.rounds[f.r]; if (!best || R.day * 24 + R.hour > best.day * 24 + best.hour) best = R; }
+  return best;
+}
 /** The opponent gets a fair standard: their men played the round before and had a Balanced week since, fully sharp
  * and fit, and know the default amount of each principle. */
 export function oppCond(D, c, team) {
   const nf = nextFixture(c);
   if (!nf) return {};
-  const prev = nf.r > 0 ? c.season.rounds[nf.r - 1] : null, from = prev ? prev.day : nf.day - 7;
+  const last = lastMatch(c.season, nf.opp), prev = last && nf.day - last.day <= 14 && last.day < nf.day ? last : null, from = prev ? prev.day : nf.day - 7;
   const ps = { d: 0, at: from * 24, sharp: 1, fit: 1, fam: [0, 0, 0, 0, 0, 0], m0: [0, 0, 0, 0, 0, 0], used: Array(6).fill(nf.day), last: from, idle: 0, lm: prev ? 90 : 0 };
   if (prev) addLoad(ps, prev.day * 24 + prev.hour + 2, 0.15);
   const g = nf.day - from, slots = slotsFor(g);
@@ -831,18 +842,40 @@ export function minutesFrom(meta, setup, mine) {
 }
 /** Poisson goals from club strength, with a home edge of about .28 goals (research 4.3). */
 function poisson(c, lam) { const L = Math.exp(-lam); let k = 0, p = rand(c); while (p > L) { k++; p *= rand(c); } return k; }
-function scoreOf(c, sh, sa) { return [poisson(c, 1.4 * Math.exp(0.25 * (sh - sa) + 0.1)), poisson(c, 1.4 * Math.exp(0.25 * (sa - sh) - 0.1))]; }
+function scoreOf(c, sh, sa, neutral = false) { const e = neutral ? 0 : 0.1; return [poisson(c, 1.4 * Math.exp(0.25 * (sh - sa) + e)), poisson(c, 1.4 * Math.exp(0.25 * (sa - sh) - e))]; }
 const ownStrength = (D, c) => (xiNow(D, c, c.team) - c.season.lv[0]) / c.season.lv[1];
 /** After the coach's match: minutes, freshness, sharpness and familiarity for each man, the rest of the round from
  * club strength, the table, and what changed in words. Applying the same match twice does nothing. */
 /** injured: the eleven's injuries rolled before kick-off that happened (injuryPlan); rolled: the men whose time those
  * dice covered. Everyone else who played gets his dice after the match on his minutes. */
-export function applyMatch(D, c, { score, minutes = {}, goals = {}, acts = null, injured = [], rolled = [] }) {
+export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts = null, injured = [], rolled = [] }) {
   const nf = nextFixture(c);
   if (!nf || c.phase !== 'matchday' || nf.f.s) return false;
-  const before = teamFam(D, c), sharp = sharpNow(c), t = nf.day * 24 + nf.hour + 2, live = weights(c.team).map((w) => w > 0);
+  const S = c.season, ctx = ctxOf(D, c);
+  // the other matches before kick-off first, so the table and the draw stand as they would
+  SE.settle(S, c.club, ctx, nf.day * 24 + nf.hour);
+  const before = teamFam(D, c), sharp = sharpNow(c), live = weights(c.team).map((w) => w > 0);
   const fit = new Set(Object.entries(c.players).filter(([, ps]) => !ps.inj).map(([id]) => id)); // who could play: for trust
+  const minutes = { ...min0 };
   nf.f.s = score;
+  // a tie level after its last 90 minutes: extra time from club strength (cup.js, E), then a shootout from the men on
+  // the pitch and their keeper against the opponent's eleven (cup.js, fitted to published kicks)
+  let lvl = SE.levelAfter(S, nf.f), extra = 0, kicks = null;
+  const mine0 = ownStrength(D, c), them = S.str[nf.opp] ?? 0;
+  if (lvl === 'et') {
+    nf.f.et = nf.home ? K.extraTime((l) => poisson(c, l), mine0, them) : K.extraTime((l) => poisson(c, l), them, mine0);
+    extra = 30;
+    for (const id of onPitch(D, c, minutes)) minutes[id] += 30;
+    lvl = SE.levelAfter(S, nf.f);
+  }
+  if (lvl === 'pens') {
+    const mine = sideOf(D, c, c.club, onPitch(D, c, minutes)), opp = sideOf(D, c, nf.opp);
+    const r = nf.home ? K.shootout(() => rand(c), mine.men, opp.men, mine.keeper, opp.keeper) : K.shootout(() => rand(c), opp.men, mine.men, opp.keeper, mine.keeper);
+    nf.f.pen = r.pen;
+    kicks = r.kicks.map((k) => ({ ...k, ours: (k.side === 0) === nf.home }));
+  }
+  const t = nf.day * 24 + nf.hour + 2 + (extra ? 1 : 0);
+  together(c, minutes, xiIds(D, c.team), 90 + extra);
   for (const [id, ps] of Object.entries(c.players)) {
     const min = Math.round(minutes[id] || 0);
     ps.lm = min;
@@ -864,14 +897,20 @@ export function applyMatch(D, c, { score, minutes = {}, goals = {}, acts = null,
     if (ps && !ps.inj) injure(D, c, x.id, ps, nf.day, x, `${x.off === false ? `hurt in the ${ordinal(x.min)} minute and played on, no changes left,` : `went off in the ${ordinal(x.min)} minute`} ${nf.home ? 'at home to' : 'away at'} ${nf.opp}`, x.causes ?? []);
   }
   postMatchRolls(D, c, nf, minutes, new Set(rolled.map(Number)));
-  for (const f of c.season.fixtures) if (f.r === nf.r && !f.s) f.s = scoreOf(c, c.season.str[f.h], c.season.str[f.a]);
   c.settle += 0.22 * (planFam(D, c) - c.settle);
   c.now = t;
   c.live = null;
+  // the rest of the round, the ties it settles, the next draw
+  advance(D, c);
   const [x, y] = nf.home ? score : [score[1], score[0]], tb = table(c), pos = tb.findIndex((r) => r.club === c.club) + 1, me = tb[pos - 1];
   const scorers = Object.entries(goals).filter(([id]) => c.players[id]).map(([id, n]) => `${surname(who(D, id).name)}${n > 1 ? ` ${n}` : ''}`);
-  event(c, `${x > y ? 'Won' : x < y ? 'Lost' : 'Drew'} ${x}-${y} ${nf.home ? 'at home to' : 'away at'} ${nf.opp}.`,
-    `${scorers.length ? `Scorers: ${scorers.join(', ')}. ` : ''}${ordinal(pos)} of ${tb.length} with ${me.pts} point${me.pts === 1 ? '' : 's'} from ${me.p} match${me.p === 1 ? '' : 'es'}.`);
+  const where = nf.neutral ? 'against' : nf.home ? 'at home to' : 'away at', league = nf.f.tie == null;
+  const flipT = (v) => (v && !nf.home ? [v[1], v[0]] : v), et = flipT(nf.f.et), pen = flipT(nf.f.pen);
+  const fin = et ? [x + et[0], y + et[1]] : [x, y];
+  const res = fin[0] > fin[1] || (pen && pen[0] > pen[1]) ? 'Won' : fin[0] < fin[1] || (pen && pen[0] < pen[1]) ? 'Lost' : 'Drew';
+  const score90 = et ? `${fin[0]}-${fin[1]} after extra time (${x}-${y} at 90 minutes)` : `${x}-${y}`;
+  event(c, `${res} ${pen ? `${pen[0]}-${pen[1]} on penalties, ${score90}, ` : `${score90} `}${where} ${nf.opp}${league ? '' : ` (${nf.what})`}.`,
+    `${scorers.length ? `Scorers: ${scorers.join(', ')}. ` : ''}${kicks ? `${shootWords(D, kicks)} ` : ''}${league ? `${ordinal(pos)} of ${tb.length} with ${me.pts} point${me.pts === 1 ? '' : 's'} from ${me.p} match${me.p === 1 ? '' : 'es'}.` : tieWords(D, c, nf)}`);
   for (const id of (c.debuts ?? []).filter((id) => minutes[id] > 0 && !c.players[id].dbd)) {
     c.players[id].dbd = nf.day;
     const p = who(D, id);
@@ -880,8 +919,9 @@ export function applyMatch(D, c, { score, minutes = {}, goals = {}, acts = null,
   gradeEvents(D, c, before, () => 'Match minutes teach it too: a principle is live for about a tenth of a match.');
   sharpEvents(D, c, sharp);
   const next = nextFixture(c);
-  minds(D, c, nf, { minutes, acts, us: x, them: y, fit, played: me.p });
-  boardAfter(D, c, nf, { us: x, them: y, pos, n: tb.length, played: me.p, last: !next });
+  minds(D, c, nf, { minutes, acts, us: fin[0], them: fin[1], fit, played: me.p });
+  // the board judge the league: a cup or play-off match makes news but not the points a match they read
+  if (league) boardAfter(D, c, nf, { us: x, them: y, pos, n: tb.length, played: me.p, last: !leagueLeft(c) });
   if (c.phase === 'sacked') return true;
   if (!next) return endSeason(D, c), true;
   c.phase = 'plan';
@@ -890,6 +930,56 @@ export function applyMatch(D, c, { score, minutes = {}, goals = {}, acts = null,
   if (g <= 4 && played.length) event(c, `Short turnaround: ${g} days to ${weekday(next.day)}'s match against ${next.opp}.`, `${played.length} men played an hour or more and are at ${freshShown(freshAt(c.players[played[0]], c.now)).pct} now. A full match still leaves about 3% three days later: rest some from training, or rotate.`);
   return true;
 }
+/** The men on the pitch at the end: subs who came on, and starters still on (a starter with fewer minutes than a sub's
+ * arrival went off; the ones with the fewest minutes go first, so eleven are left). */
+function onPitch(D, c, minutes) {
+  const xi = new Set(xiIds(D, c.team).map(String)), on = Object.entries(minutes).filter(([id, m]) => m > 0 && c.players[id]);
+  const subs = on.filter(([id]) => !xi.has(id)).map(([id]) => id), st = on.filter(([id]) => xi.has(id)).sort((a, b) => b[1] - a[1]).map(([id]) => id);
+  return [...subs, ...st].slice(0, 11);
+}
+/** Career minutes together (the chemistry the engine reads, team.js): each pair of the coach's men who were on the
+ * pitch at once, a starter from the kick-off, a sub to the end. */
+function together(c, minutes, xi, T = 90) {
+  const st = new Set(xi.map(String)), on = Object.entries(minutes).filter(([id, m]) => m > 0 && c.players[id]);
+  c.chem ??= {};
+  for (let i = 0; i < on.length; i++) for (let j = i + 1; j < on.length; j++) {
+    const [a, ma] = on[i], [b, mb] = on[j], o = st.has(a) === st.has(b) ? Math.min(ma, mb) : Math.max(0, ma + mb - T);
+    if (o > 0) { const k = Number(a) < Number(b) ? `${a}|${b}` : `${b}|${a}`; c.chem[k] = Math.round((c.chem[k] ?? 0) + o); }
+  }
+}
+/** A pair's time together in minutes: 2025/26's starts (76 minutes each, decision 8) plus the career's; a man new to the
+ * club has none from before; a pair the lineups cannot tell starts as the engine's typical pair (CHEM_MID .34, about
+ * 623 minutes, crates/sim/src/setup.rs). */
+export function minutesTogether(D, c, a, b) {
+  const p = who(D, a), q = who(D, b), k = Number(a) < Number(b) ? `${a}|${b}` : `${b}|${a}`, m = c.chem?.[k] ?? 0;
+  if (!p || !q) return m;
+  const s = D.starts(p, q);
+  return s != null ? s * 76 + m : p.club !== q.club ? m : 623 + m;
+}
+export const chemOf = (mins) => 1 - Math.exp(-mins / 1500);
+const LINK = (v) => (v >= 0.7 ? 'know each other well' : v >= 0.4 ? 'used to each other' : 'still learning each other');
+/** A man's three closest links in the squad, in words (no team bar: the engine plays each pair as it stands). */
+export function linksOf(D, c, id) {
+  return Object.keys(c.players).filter((x) => x !== String(id)).map((x) => ({ id: x, v: chemOf(minutesTogether(D, c, id, x)) }))
+    .sort((a, b) => b.v - a.v).slice(0, 3).map((l) => ({ ...l, name: who(D, l.id)?.name ?? '', words: LINK(l.v) }));
+}
+/** The shootout in words: who missed, and who won it. */
+function shootWords(D, kicks) {
+  const miss = kicks.filter((k) => !k.scored), ours = miss.filter((k) => k.ours).map((k) => `${surname(k.name)} (${k.saved ? 'saved' : 'missed'})`), theirs = miss.filter((k) => !k.ours).length;
+  return `Shootout: ${ours.length ? `${ours.join(', ')} for you` : 'every kick of yours in'}; ${theirs ? plural(theirs, 'kick') : 'none'} of theirs failed.`;
+}
+/** Where a tie stands after the coach's match: through, out, or the second leg to come. */
+function tieWords(D, c, nf) {
+  const S = c.season, T = S.ties[nf.f.tie], cupName = nf.cup ? S.cup.name : S.stages[T.st].name;
+  if (!T.w) { const f2 = S.fixtures[T.fx.at(-1)]; return `First leg. The second, ${f2.h === c.club ? 'at home' : 'away'}, is on ${dateText(S.rounds[f2.r].day)}.`; }
+  const how = T.how ? ` ${T.how}` : '', agg = T.fx.length > 1 ? ` (${T.hi === c.club ? T.agg.join('-') : [...T.agg].reverse().join('-')} on aggregate)` : '';
+  if (T.st != null && S.stages[T.st].kind === 'po') return T.w === c.club ? `You stay up${how}${agg}.` : `In the real league that sends you down${agg}; the game has no second tiers yet, so you stay up.`;
+  const rounds = nf.cup ? S.cup.rounds.map((r) => r.name) : S.stages[T.st].rounds, k = nf.cup ? T.cup : T.k, last = k === rounds.length - 1;
+  if (T.w !== c.club) return `Out of the ${cupName}${how}${agg}.`;
+  return last ? `You win the ${cupName}${how}${agg}!` : `Through to the ${String(rounds[k + 1]).toLowerCase()}${how}${agg}.`;
+}
+/** League matches still to come for the coach this season (a stage not drawn yet counts). */
+const leagueLeft = (c) => { const S = c.season; return S.stages.some((st) => TABLE_KINDS.has(st.kind) && !st.made) || S.fixtures.some((f) => !f.s && f.tie == null && f.cup == null && (f.h === c.club || f.a === c.club)); };
 /** The coach's own match from club strength, with the eleven on the sheet playing 90 minutes (fast-forward and checks). */
 export function simMatch(D, c) {
   if (c.phase === 'plan') train(D, c);
@@ -898,7 +988,7 @@ export function simMatch(D, c) {
   // the assistant fills in for the injured on this match's sheet only, and says so; the coach's own sheet stays
   const t = structuredClone(c.team), swaps = fillGaps(D, c, t);
   if (swaps.length) event(c, `Your assistant filled in for the injured: ${swapText(D, swaps)}.`, 'For this match only: your own team sheet is as you left it.');
-  const me = ownStrength(D, c), o = c.season.str[nf.opp], xi = xiIds(D, t), minutes = Object.fromEntries(xi.map((id) => [id, 90]));
+  const me = ownStrength(D, c), o = c.season.str[nf.opp] ?? 0, xi = xiIds(D, t), minutes = Object.fromEntries(xi.map((id) => [id, 90]));
   const inj = matchInjuries(D, c, xi), setup = { players: xi.map((id) => ({ id, role: who(D, id).role === 'GK' ? 'GK' : 'X' })), bench: t.bench.filter(Boolean).map((id) => ({ id, role: who(D, id).role === 'GK' ? 'GK' : 'X' })) }, used = new Set(), L = labels(D, t.formation);
   // as the engine would: the best unused bench man comes on at the injured man's minute, five changes at most
   for (const x of [...inj].sort((a, b) => a.min - b.min)) {
@@ -907,7 +997,7 @@ export function simMatch(D, c) {
     if (b >= 0) { used.add(b); minutes[setup.bench[b].id] = 90 - x.min; } else minutes[x.id] = 90;
     x.off = b >= 0;
   }
-  return applyMatch(D, c, { score: nf.home ? scoreOf(c, me, o) : scoreOf(c, o, me), minutes, injured: inj, rolled: xi });
+  return applyMatch(D, c, { score: nf.home ? scoreOf(c, me, o, nf.neutral) : scoreOf(c, o, me, nf.neutral), minutes, injured: inj, rolled: xi });
 }
 
 // ---------- the dressing room: confidence, trust, one-to-ones, promises (stage 2, research 4.5) ----------
@@ -950,7 +1040,10 @@ export function roles(D, c) {
 }
 /** The coach's league matches played this season, and a man's share of their minutes (before five, last season's). */
 const ourPlayed = (c) => c.season.fixtures.reduce((n, f) => n + (f.s && (f.h === c.club || f.a === c.club) ? 1 : 0), 0);
-const minShare = (c, ps, n = ourPlayed(c)) => (!ps ? 0 : n >= 5 ? Math.min(1, (ps.min ?? 0) / (90 * n)) : ps.pm != null ? Math.min(1, ps.pm / (90 * Math.max(1, ourGames(c)))) : 0);
+/** Last season's minutes go against a whole league season: the club's league matches drawn this season (ourGames
+ * counts only those played since 3c, so at the start every man with a match last season read as a key man). */
+const lgGames = (c) => c.season.fixtures.filter((f) => f.tie == null && f.cup == null && (f.h === c.club || f.a === c.club)).length;
+const minShare = (c, ps, n = ourPlayed(c)) => (!ps ? 0 : n >= 5 ? Math.min(1, (ps.min ?? 0) / (90 * n)) : ps.pm != null ? Math.min(1, ps.pm / (90 * Math.max(1, lgGames(c)))) : 0);
 /** The coach's league matches a man was fit for this season: none on a day inside one of his injuries (from the day
  * he was hurt to the day he is back) and, for a man signed in January, none before he came. Asking to leave and
  * wanting a move go by his minutes in these, as the trust review does: a man out injured does not count the matches
@@ -1095,14 +1188,34 @@ const down = (league, n) => (league === 'MLS' ? 0 : n >= 20 ? 3 : n >= 16 ? 2 : 
 /** The aim: the club's strength rank in its league at the season start, with two places of slack (E). */
 function aimOf(D, c) {
   const st = c.season.str, n = c.season.clubs.length, rank = 1 + c.season.clubs.filter((x) => st[x] > st[c.club]).length;
-  const dn = down(c.league, n), floor = n - (dn || 3), L = Math.min(rank + 2, floor), at = `${ordinal(L)} or higher`;
+  return aimFor(c.league, rank, n);
+}
+export function aimFor(league, rank, n) {
+  const dn = down(league, n), floor = n - (dn || 3), L = Math.min(rank + 2, floor), at = `${ordinal(L)} or higher`;
   const [short, say] = rank <= 2 ? ['a title challenge', `challenge for the title and finish ${at}`] : L <= Math.round(n / 3) ? ['a place near the top', `finish near the top, ${at}`]
-    : L <= n / 2 ? ['the top half', `finish in the top half, ${at}`] : L < floor ? ['a safe place in mid-table', `a safe finish in mid-table, ${at}`]
+    : L <= n / 2 ? ['the top half', `finish in the top half, ${at}`] : L < floor ? ['a safe place in mid-table', `finish safely in mid-table, ${at}`]
       : dn ? ['staying up', `stay up: ${at}`] : ['keeping clear of the bottom', `keep clear of the bottom: ${at}`];
   return { L, rank, n, short, say: `${say}.` };
 }
 /** safe: a board that never sacks, for the checks that play whole seasons (careercheck.mjs). */
-function newBoard(D, c) { return { aim: aimOf(D, c), pts: [], hm: HONEYMOON, last: null, pat: 1, meets: [], safe: false }; }
+function newBoard(D, c) { return { aim: aimOf(D, c), cup: cupAimOf(D, c), pts: [], hm: HONEYMOON, last: null, pat: 1, meets: [], safe: false }; }
+/** The board's cup aim from the club's strength rank (cup.js cupAim, E), counted from the round the club enters; null
+ * when the club is not in the cup this season. at: the round index to reach (cupRun's scale). */
+function cupAimOf(D, c) {
+  const C = c.season.cup;
+  if (!C) return null;
+  const e = C.enter.findIndex((xs) => xs.includes(c.club));
+  if (e < 0) return null;
+  const st = c.season.str, n = c.season.clubs.length, rank = 1 + c.season.clubs.filter((x) => st[x] > st[c.club]).length, a = K.cupAim(rank, n, C.rounds.slice(e));
+  return { at: e + a.at, short: a.short, say: a.say, why: `Your club is the ${ordinal(rank)} strongest of ${n}${e ? `, and enters in the ${C.rounds[e].name.toLowerCase()}` : ''}.` };
+}
+/** How a cup run reads against the aim. */
+function cupWords(c, S = c.season, aim = c.board.cup) {
+  const C = S.cup, run = SE.cupRun(S, c.club);
+  if (!C || run == null) return null;
+  const won = C.winner === c.club, k = Math.min(run, C.rounds.length - 1), out = won ? `won the ${C.name}` : k === C.rounds.length - 1 ? 'lost the final' : `went out in the ${C.rounds[k].name.toLowerCase()}`;
+  return { run, won, met: aim ? run >= aim.at : null, words: `${cap(out)}${aim ? `, where the board wanted you to ${aim.say.charAt(0).toLowerCase()}${aim.say.slice(1, -1)}` : ''}.${C.winner && !won ? ` Winners: ${C.winner}.` : ''}` };
+}
 /** Points a match with 47% on the last five and the rest on the fifteen before (Hope 2003; the 15 is E). */
 export const wppg = (pts) => { const a = pts.slice(-5), b = pts.slice(-20, -5); return a.length ? (b.length ? 0.47 * mean(a) + 0.53 * mean(b) : mean(a)) : null; };
 /** The board's mood (H): form against the usual 1.35 points a match, the gap to the aim, the trapdoor, all E. */
@@ -1135,8 +1248,13 @@ function meet(c, pos, m, played) {
 function sack(c, pos, n) {
   const B = c.board, five = B.pts.slice(-5).reduce((s, x) => s + x, 0), me = table(c).find((r) => r.club === c.club);
   const why = `${ordinal(pos)} of ${n} after ${plural(me.p, 'match', 'matches')}, where the aim was ${B.aim.short}, with ${plural(five, 'point')} from the last five.`;
-  c.sacked = { day: c.day, label: c.season.label, pos, of: n, p: me.p, w: me.w, d: me.d, l: me.l, gf: me.gf, ga: me.ga, pts: me.pts, why };
+  c.sacked = { day: c.day, label: c.season.label, pos, of: n, p: me.p, w: me.w, d: me.d, l: me.l, gf: me.gf, ga: me.ga, pts: me.pts, why, club: c.club, league: c.league, weeks: 0, games: B.pts.length };
   c.phase = 'sacked';
+  // a window open at the club is no longer his: its business stays with the club (none of it follows him)
+  c.tw = null;
+  c.seasons.push({ label: c.season.label, league: c.league, club: c.club, pos, of: n, p: me.p, w: me.w, d: me.d, l: me.l, gf: me.gf, ga: me.ga, pts: me.pts, champion: null, scorers: [], minutes: [], settle: c.settle, injuries: c.injuries ?? 0,
+    board: { aim: B.aim.say, met: false, words: why }, sacked: true, aimL: B.aim.L, n });
+  c.offers = [];
   event(c, `The board of ${c.club} have sacked you.`, why);
 }
 /** What the club page shows of the board: the aim, where you stand, form, honeymoon left, the meetings. */
@@ -1161,11 +1279,11 @@ function boardReview(c, pos) {
 export function register(D, c) {
   for (const m of c.made ?? []) D.byId.set(m.id, m);
 }
-const ourGames = (c) => c.season.fixtures.filter((f) => f.h === c.club || f.a === c.club).length;
+const ourGames = (c) => c.season.fixtures.filter((f) => f.s && (f.h === c.club || f.a === c.club)).length;
 const shareOf = (c, ps) => Math.min(1, (ps.min ?? 0) / (90 * Math.max(1, ourGames(c))));
 const daysOut = (c, ps) => { const s = c.season.rounds[0].day - 7; return (ps.hist ?? []).filter((h) => h.day >= s).reduce((n, h) => n + h.days, 0); };
 const num = (n) => Math.round(n).toLocaleString('en-US');
-const seasonName = (c, idx) => labelOf(c, idx);
+const seasonName = (c, idx) => labelOf(c, c.season.yi + idx - c.idx);
 /** Once a season, at its end: each of your men changes by the schedule for his age (8.1, decision 12), his own profile
  * (8.4, hidden) and luck. Minutes move it (11.1, E: a regular grows half as fast again as a man who hardly plays and
  * holds his legs longer), and so do injuries: through the minutes they cost, and 60 days or more out takes 1% off his
@@ -1241,7 +1359,7 @@ function retiring(D, c) {
   for (const [id, ps] of Object.entries(c.players)) {
     const p = who(D, id);
     if (!p) continue;
-    const age = devAge(c, p), full = 90 * c.season.rounds.length, kind = G.minutesKind(ps.min, ps.pm, full), falling = kind === 'falling';
+    const age = devAge(c, p), full = 90 * Math.max(1, leagueGames(c)), kind = G.minutesKind(ps.min, ps.pm, full), falling = kind === 'falling';
     const acl = (ps.hist ?? []).some((h) => h.k === 'acl' && c.day - h.day <= 5 * 365), P = G.retireP(age, kind, G.classOf(p) === 'gk') + (acl ? G.ACL_RETIRE : 0);
     if (!P || dice(c, `ret:${c.idx}:${id}`) >= P) continue;
     // the why reads after 'He retires': 'at 35', 'at 35: his minutes fell from 2,700 to 900', 'at 34: only 600 minutes
@@ -1647,10 +1765,13 @@ const xiSet = (D, c, name) => { const t = c.others?.[name]?.team; return t ? new
 export const budgetLeft = (T) => T.budget + T.income - T.spent;
 
 // ---------- the windows ----------
-const calYear = (c) => Number((LEAGUES[c.league]?.start ?? '2026-08-15').split('-')[1]) < 6;
+/** The season's start as [year, month, day], from the league's own season count (stage 3c: a coach who moved clubs
+ * is in another league's season, and MLS turns from a calendar year to July-to-May after 2027). */
+const startNow = (c) => F.startOf(c.league, c.season?.yi ?? c.idx, LEAGUES[c.league]?.start ?? '2026-08-15');
+const calYear = (c) => startNow(c)[1] < 6;
 /** This season's mid-season window: its first and last day, and its name. */
 export function midWindow(c) {
-  const y = Number((LEAGUES[c.league]?.start ?? '2026-08-15').slice(0, 4)), cal = calYear(c), [a, b] = cal ? [701, 801] : TW[c.league] ?? [101, 201], Y = y + c.idx + (cal ? 0 : 1);
+  const cal = calYear(c), [a, b] = cal ? [701, 801] : TW[c.league] ?? [101, 201], Y = startNow(c)[0] + (cal ? 0 : 1);
   const d = (md) => dayOf(Y, Math.floor(md / 100), md % 100);
   return { open: d(a), close: d(b), name: cal ? 'July' : 'January' };
 }
@@ -2274,14 +2395,22 @@ export function repick(D, c) {
 // ---------- seasons ----------
 function endSeason(D, c) {
   if (c.tw) closeWindow(D, c);
-  for (const f of c.season.fixtures) if (!f.s) f.s = scoreOf(c, c.season.str[f.h], c.season.str[f.a]);
-  const tb = table(c), pos = tb.findIndex((r) => r.club === c.club) + 1, me = tb[pos - 1], sq = squadOf(D, c);
+  const S = c.season;
+  SE.settle(S, null, ctxOf(D, c));
+  // two tournaments a year (Liga MX, Argentina): the year's table of both ranks the season (E, as their own year table)
+  const tb = SE.yearTable(S), pos = tb.findIndex((r) => r.club === c.club) + 1, me = tb[pos - 1], sq = squadOf(D, c), year = S.stages.some((x) => (x.t ?? 0) > 0);
   const top = (key) => sq.map((p) => [p.name, c.players[p.id]?.[key] ?? 0]).filter(([, n]) => n > 0).sort((a, b) => b[1] - a[1]).slice(0, 3);
-  c.seasons.push({ label: c.season.label, league: c.league, pos, of: tb.length, p: me.p, w: me.w, d: me.d, l: me.l, gf: me.gf, ga: me.ga, pts: me.pts, champion: tb[0].club, scorers: top('goals'), minutes: top('min'), settle: c.settle, injuries: c.injuries ?? 0, board: boardReview(c, pos) });
+  const W = SE.winners(S).filter(([n]) => n !== S.cup?.name), champion = W.length ? W.at(-1)[1] : tb[0].club, cw = cupWords(c);
+  c.seasons.push({ label: S.label, league: c.league, club: c.club, pos, of: tb.length, p: me.p, w: me.w, d: me.d, l: me.l, gf: me.gf, ga: me.ga, pts: me.pts, champion, titles: W, scorers: top('goals'), minutes: top('min'), settle: c.settle, injuries: c.injuries ?? 0,
+    board: boardReview(c, pos), aimL: c.board.aim.L, n: tb.length, cup: cw?.run ?? null, cupAim: c.board.cup?.at ?? null, cupName: S.cup?.name ?? null, cupText: cw?.words ?? null, cupWon: Boolean(cw?.won) });
   c.phase = 'season-end';
-  event(c, `Season over: ${ordinal(pos)} of ${tb.length} with ${me.pts} points.`, `${tb[0].club === c.club ? 'Champions!' : `Champions: ${tb[0].club}.`} Your record: won ${me.w}, drew ${me.d}, lost ${me.l}, goals ${me.gf}-${me.ga}.`);
+  const champs = W.length ? W.map(([n, w]) => `${n}: ${w === c.club ? 'you won it!' : w}.`).join(' ') : tb[0].club === c.club ? 'Champions!' : `Champions: ${tb[0].club}.`;
+  event(c, `Season over: ${ordinal(pos)} of ${tb.length}${year ? ' in the year\'s table' : ''} with ${me.pts} points.`, `${champs} Your record: won ${me.w}, drew ${me.d}, lost ${me.l}, goals ${me.gf}-${me.ga}.`);
   const rv = c.seasons.at(-1).board;
   event(c, `The board's review: aim ${rv.met ? 'met' : 'missed'}.`, rv.words);
+  if (cw) event(c, `${S.cup.name}: ${cw.won ? 'you won it' : 'your run is over'}.`, `${cw.words}${cw.met == null ? '' : ` Cup aim ${cw.met ? 'met' : 'missed'}.`}`);
+  c.offers = offersAtEnd(D, c);
+  if (c.offers.length) event(c, `${c.offers.length === 1 ? `${c.offers[0].club} want` : `${plural(c.offers.length, 'club')} want`} you as their coach.`, `${c.offers.map((o) => `${o.club} (${D.lgname(o.league).replace(/ \(.*\)$/, '')})`).join(', ')}. Answer on the season's page: take one and you move there for next season; turn them down and you stay.`);
   for (const pr of c.promises) event(c, `Your promise to ${surname(who(D, pr.id).name)} lapses.`, 'The season ended before it fell due, so nobody holds it against him or you.');
   c.promises = [];
   const E = seasonEnd(D, c), deb = (c.debuts ?? []).map((id) => who(D, id)?.name).filter(Boolean);
@@ -2298,7 +2427,13 @@ function endSeason(D, c) {
  * pre-season brings fitness back and sharpness to .8. */
 export function nextSeason(D, c) {
   if (c.phase !== 'season-end') return false;
-  const E = c.end ?? seasonEnd(D, c), was = c.idx;
+  if (c.move) {
+    const o = c.move;
+    c.idx++;
+    joinClub(D, c, o, c.season.yi + 1);
+    return true;
+  }
+  const E = c.end ?? seasonEnd(D, c), was = c.idx, yi = c.season.yi;
   // what the coach left open his assistant decides now; the squad news says which were his
   const auto = new Set(autoEnd(D, c).map((x) => x.id));
   // the window closes: the bids nobody answered go the director's way, the loans go
@@ -2329,13 +2464,17 @@ export function nextSeason(D, c) {
   fillSlots(D, c.team, pool);
   fillBench(D, c.team, pool);
   const filled = before !== JSON.stringify(c.team.slots);
-  c.season = buildSeason(D, c, c.idx);
+  c.season = buildSeason(D, c, c.idx, yi + 1);
   c.day = c.season.rounds[0].day - 7;
   c.now = c.day * 24 + 10;
   c.injuries = 0;
   c.debuts = [];
   c.end = null;
+  c.offers = [];
   c.board.aim = aimOf(D, c);
+  c.board.cup = cupAimOf(D, c);
+  // the men who left take their minutes together with them
+  for (const k of Object.keys(c.chem ?? {})) if (!k.split('|').every((id) => c.players[id])) delete c.chem[k];
   // the summer is not judged: the board's clock starts again at the first match (it read the break as three months
   // of results, so one defeat in the opener could get a coach sacked)
   c.board.last = null;
@@ -2354,7 +2493,8 @@ export function nextSeason(D, c) {
     Object.assign(ps, { conf: r3(ps.conf / 2), mh: [], drop: null });
   }
   Object.assign(c, { phase: 'plan', live: null, rest: [] });
-  event(c, `Season ${c.season.label} starts.`, `First match ${dateText(c.season.rounds[0].day)}. Your players are a year older and changed over the summer: open a man's card to see how. Six weeks off cost a little of what they knew of your game.`);
+  advance(D, c);
+  event(c, `Season ${c.season.label} starts.`, `First match ${dateText(nextFixture(c)?.day ?? c.season.rounds[0].day)}. Your players are a year older and changed over the summer: open a man's card to see how. Six weeks off cost a little of what they knew of your game.${c.season.note ? ` ${c.season.note}` : ''}`);
   const bits = [
     leave.length && `${plural(leave.length, 'man', 'men')} left (${leave.map((x) => `${sur(x.id)}, ${x.why}`).join('; ')})`,
     T.sold.length && `${plural(T.sold.length, 'man', 'men')} sold (${T.sold.map((x) => `${sur(x.id)} to ${x.club}, ${M.euros(x.fee)}`).join('; ')})`,
@@ -2373,7 +2513,118 @@ export function nextSeason(D, c) {
     event(c, `The other clubs did their business: ${plural(moved, 'new man', 'new men')} across the league.`, `${up.length || down.length ? `Their elevens' level since last season, ${[up.length && `most up: ${say(up)}`, down.length && `most down: ${say(down)}`].filter(Boolean).join('; ')}.` : 'Their elevens are much as they were.'}`);
   }
   event(c, `The board's aim for the season: ${c.board.aim.say}`, `They meet you after the 6th and the 12th match.${c.board.pat > 1 ? ' After last season they will be quicker to act.' : ''}`);
+  if (c.board.cup) event(c, `In the ${c.season.cup.name} they want you to ${c.board.cup.say.charAt(0).toLowerCase()}${c.board.cup.say.slice(1)}`, c.board.cup.why);
   return true;
+}
+
+// ---------- job offers and moving clubs (stage 3c, jobs.js) ----------
+/** Every club of the 26 leagues with its usual eleven's level (the pack's, E: a club's level now is only followed in
+ * the coach's own league) and its strength rank in its league. */
+const clubLevels = (D) => cached(D, 'levels', () => {
+  const by = {};
+  for (const x of D.clubs) (by[x.league] ??= []).push({ name: x.name, league: x.league, level: mean(x.xi.map((i) => who(D, i)?.level ?? 0)) });
+  return Object.values(by).flatMap((xs) => xs.sort((a, b) => b.level - a.level || a.name.localeCompare(b.name)).map((x, i) => ({ ...x, rank: i + 1, n: xs.length })));
+});
+/** An offer as the page shows it: the club, its league, what its board would want, its budget in words. */
+function offerOf(x, day) {
+  const a = aimFor(x.league, x.rank, x.n);
+  return { club: x.name, league: x.league, level: x.level, rank: x.rank, n: x.n, aim: a.say, short: a.short, budget: J.budgetWords(x.rank, x.n), day };
+}
+const keyed = (c, key) => mulberry((c.seed ^ Math.floor(hash(key) * 4294967296)) >>> 0);
+/** The clubs that call: their own coach gone (E: at a season's end 28% of clubs change coach, P, the local dump; in a
+ * season, about one in eleven has changed in the last two months, from 44% leaving mid-season, P), not his own club
+ * and not one he left in his last three jobs. */
+function market(D, c, key, share) {
+  const skip = new Set([c.club, ...(c.jobs ?? []).slice(-3).map((j) => j.club)]);
+  return { clubs: clubLevels(D).filter((x) => !skip.has(x.name) && dice(c, `open:${key}:${x.name}`) < share), skip: [...skip] };
+}
+const lastLevel = (D, c) => clubLevels(D).find((x) => x.name === (c.sacked?.club ?? c.club))?.level ?? 0.5;
+function offersAtEnd(D, c) {
+  const m = market(D, c, `end:${c.idx}:${c.jobs?.length ?? 1}`, 0.283);
+  return J.endOffers(keyed(c, `offers:${c.idx}:${c.jobs?.length ?? 1}`), { clubs: m.clubs, lastLevel: lastLevel(D, c), rec: J.record(c.seasons), skip: m.skip }).map((x) => offerOf(x, c.day));
+}
+/** A sacked coach waits: each week the old league plays on, and a club may call (jobs.js weekOffer). Stops at the first
+ * offer. Returns the weeks waited. */
+export function waitWeeks(D, c, n = 1) {
+  if (c.phase !== 'sacked') return 0;
+  let k = 0;
+  while (k < n) {
+    k++;
+    c.day += 7;
+    c.now = c.day * 24 + 10;
+    c.sacked.weeks = (c.sacked.weeks ?? 0) + 1;
+    SE.settle(c.season, null, ctxOf(D, c), c.now);
+    const w = c.sacked.weeks, m = market(D, c, `wk:${Math.floor(w / 8)}`, 0.09);
+    const o = J.weekOffer(keyed(c, `wk:${w}:${c.jobs?.length ?? 1}`), { clubs: m.clubs, lastLevel: lastLevel(D, c), rec: J.record(c.seasons), skip: m.skip });
+    if (o) {
+      const x = offerOf(o, c.day);
+      c.offers = [...(c.offers ?? []).filter((y) => y.club !== x.club), x].slice(-3);
+      event(c, `${x.club} call: they offer you the job.`, `${D.lgname(x.league).replace(/ \(.*\)$/, '')}; their board would want you to ${x.aim.charAt(0).toLowerCase()}${x.aim.slice(1)} ${cap(x.budget)}. ${plural(w, 'week')} since the sacking.`);
+      break;
+    }
+  }
+  return k;
+}
+/** Take an offer: at a season's end the move happens when the next season starts; out of work, straight away. */
+export function takeOffer(D, c, i) {
+  const o = c.offers?.[i];
+  if (!o) return false;
+  if (c.phase === 'season-end') {
+    c.move = o;
+    c.offers = [];
+    // the old club's summer window is no longer his: what he asked for there stays with them, nothing is owed
+    c.tw = null;
+    event(c, `You agree to take over ${o.club} next season.`, `You leave ${c.club} when this season's business is done; its summer transfers are its director's now. Your record goes with you.`);
+    return true;
+  }
+  if (c.phase !== 'sacked') return false;
+  joinClub(D, c, o);
+  return true;
+}
+export function declineOffer(D, c, i) {
+  const o = c.offers?.[i];
+  if (!o) return false;
+  c.offers.splice(i, 1);
+  event(c, `You turn down ${o.club}.`, c.phase === 'sacked' ? 'You wait for another call.' : `You stay at ${c.club}.`);
+  return true;
+}
+/** The coach moves: the new club's men (as they are now: development since the pack), its usual shape and eleven, a new
+ * board; his seasons go with him. The league's season that is on (or the next to start): he takes over mid-season,
+ * the table as it stands, or waits for the first match. The other clubs of the old league go back to the pack's
+ * squads (E: the summer business is only followed in the coach's league). */
+function joinClub(D, c, o, yi0 = null) {
+  const from = c.club, mid = c.phase === 'sacked';
+  // stage 3b's business stays with the old club: its men out on loan, any window, the January window already used
+  Object.assign(c, { club: o.club, league: o.league, others: null, made: [], players: {}, chem: {}, promises: [], rest: [], focus: null, debuts: [], end: null, injuries: 0, offers: [], sacked: null, live: null, move: null, gone: [], loans: {}, tw: null, twDone: null });
+  c.jobs = [...(c.jobs ?? []), { club: o.club, league: o.league, label: null, from }];
+  let S = null;
+  for (let yi = yi0 ?? Math.max(0, c.idx - 1); yi < c.idx + 60; yi++) { S = buildSeason(D, c, c.idx, yi); if (S.rounds.at(-1).day >= c.day + 7) break; }
+  c.season = S;
+  c.jobs.at(-1).label = S.label;
+  if (S.rounds[0].day - 7 >= c.day) c.day = S.rounds[0].day - 7;
+  c.now = c.day * 24 + 10;
+  for (const p of D.club.get(o.club)?.squad ?? []) c.players[p.id] = newPlayer(D, p.id, c.day, c, { dv: dvOf(D, c, p.id), j: c.idx });
+  c.team = fromClub(D, o.club);
+  c.board = newBoard(D, c);
+  c.settle = planFam(D, c);
+  c.phase = 'plan';
+  // the matches before he arrived were played under the old coach
+  SE.settle(S, null, ctxOf(D, c), c.now);
+  advance(D, c);
+  const going = SE.over(S) ? 0 : S.fixtures.some((f) => f.s && (f.h === o.club || f.a === o.club));
+  startWords(D, c, `You take charge of ${o.club}${going ? ' mid-season' : ''}.`);
+  // arriving while the new league's mid-season window is open (or opens before his first match): it opens now
+  const nx = nextFixture(c);
+  if (nx) windowTick(D, c, c.day, nx);
+  return true;
+}
+/** What the assistant does with offers (fast-forward, the checks): takes the best that is a step up, or any job when
+ * out of work. */
+export function autoOffers(D, c) {
+  const now = c.phase === 'sacked' ? null : clubLevels(D).find((x) => x.name === c.club)?.level ?? null;
+  const best = (c.offers ?? []).map((o, i) => [o, i]).sort((a, b) => b[0].level - a[0].level)[0];
+  if (best && J.wouldTake(best[0].level, now)) return takeOffer(D, c, best[1]), best[0];
+  return null;
 }
 
 /** Fast-forward n of the coach's matches from club strength (the page's debug hook: window.game.career.sim). */
@@ -2382,9 +2633,9 @@ export function simWeeks(D, c, n = 1) {
   while (k < n && c.phase !== 'season-end' && simMatch(D, c)) k++;
   return k;
 }
-/** Saves this version can open: its own, and versions 1 (stage 0), 2 (stage 1), 3 (stage 2) and 4 (stage 3a), which
- * it brings up to date. */
-export const canLoad = (raw) => Boolean(raw && [1, 2, 3, 4, SCHEMA].includes(raw.v) && raw.season);
+/** Saves this version can open: its own, and versions 1 (stage 0), 2 (stage 1), 3 (stage 2), 4 (stage 3a) and 5
+ * (stage 3b), which it brings up to date. */
+export const canLoad = (raw) => Boolean(raw && [1, 2, 3, 4, 5, SCHEMA].includes(raw.v) && raw.season);
 /** A saved career, checked: an unknown schema or a club the pack no longer has opens nothing. A version 1 save gets
  * the stage 1 fields: no injuries, no history, the loads of a man in his usual week. A version 2 save gets stage 2:
  * normal confidence, trust .5, no promises, and a board whose aim is set now, with its form from this season's results
@@ -2414,7 +2665,24 @@ export function load(D, raw) {
   }
   if (raw.v === 4) {
     const gone = raw.gone ?? [];
-    Object.assign(raw, { v: SCHEMA, loans: {}, tw: null, abroad: Object.fromEntries(gone.filter((g) => g.why !== 'retired').map((g) => [g.id, ''])), retired: [...(raw.retired ?? []), ...gone.filter((g) => g.why === 'retired').map((g) => g.id)] });
+    Object.assign(raw, { v: 5, loans: {}, tw: null, abroad: Object.fromEntries(gone.filter((g) => g.why !== 'retired').map((g) => [g.id, ''])), retired: [...(raw.retired ?? []), ...gone.filter((g) => g.why === 'retired').map((g) => g.id)] });
+  }
+  if (raw.v === 5) {
+    // stage 3c: the season in play becomes one table stage of the season engine; its real format and the cup start
+    // with the next season. No chemistry from before (career minutes together start now). Stage 3b's loans, window
+    // and money stay as they are: its windows run on the season's dates, which the season engine keeps.
+    // (a season already in the engine's form, as the checks' made-up old saves have, stays as it is)
+    const S = raw.season, R = S.rounds.length;
+    if (!S.stages) Object.assign(S, { league: raw.league, yi: S.idx ?? raw.idx, order: S.clubs, stages: [{ kind: 'rr', t: 0, legs: 2, made: true, slots: S.rounds.map((_, i) => i), ties: [], n0: 0 }], of: { 0: R }, ties: [], groups: [], tt: 0, po: [], cup: null, tier: {} });
+    for (const f of S.fixtures) if (f.st == null) Object.assign(f, { t: 0, st: 0, k: f.r });
+    raw.board.cup ??= null;
+    Object.assign(raw, { v: SCHEMA, jobs: raw.jobs ?? [{ club: raw.club, league: raw.league, label: raw.seasons[0]?.label ?? S.label }], chem: raw.chem ?? {}, offers: raw.offers ?? [] });
+    for (const x of raw.seasons) Object.assign(x, { club: x.club ?? raw.club, aimL: x.aimL ?? raw.board.aim.L, n: x.n ?? x.of });
+    if (raw.phase === 'sacked' && raw.sacked) {
+      const z = raw.sacked;
+      Object.assign(z, { club: raw.club, league: raw.league, weeks: 0 });
+      raw.seasons.push({ label: z.label, league: raw.league, club: raw.club, pos: z.pos, of: z.of, p: z.p, w: z.w, d: z.d, l: z.l, gf: z.gf, ga: z.ga, pts: z.pts, champion: null, scorers: [], minutes: [], settle: raw.settle, injuries: raw.injuries ?? 0, board: { aim: raw.board.aim.say, met: false, words: z.why }, sacked: true, aimL: raw.board.aim.L, n: z.of });
+    }
   }
   register(D, raw);
   // a man the pack no longer has leaves the squad and the team sheet
@@ -2423,7 +2691,8 @@ export function load(D, raw) {
     for (const [l, x] of Object.entries(raw.team.slots)) if (String(x) === id) delete raw.team.slots[l];
     raw.team.bench = raw.team.bench.map((x) => (String(x) === id ? null : x));
   }
-  // a save from before stage 3b on the season's end page: its end is worked out (stage 2) and the summer's window opens
-  if (raw.phase === 'season-end') { if (!raw.end) seasonEnd(D, raw); if (!raw.tw) openWindow(D, raw, 'summer'); }
+  // a save from before stage 3b on the season's end page: its end is worked out (stage 2) and the summer's window opens,
+  // unless the coach has agreed to move (stage 3c: the old club's summer is no longer his)
+  if (raw.phase === 'season-end') { if (!raw.end) seasonEnd(D, raw); if (!raw.tw && !raw.move) openWindow(D, raw, 'summer'); }
   return raw;
 }
