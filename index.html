@@ -9,12 +9,17 @@
 <meta name="theme-color" content="#12312a">
 <title>Coach Sim</title>
 <link rel="icon" href="data:,">
-<link rel="stylesheet" href="c55ce0c4b5/style.css">
+<link rel="stylesheet" href="aac7f75af4/style.css">
 </head>
 <body>
 <header>
   <strong class="brand">Coach Sim</strong>
+  <div class="modes" role="group" aria-label="Game">
+    <button data-game="friendly" class="on" aria-pressed="true">Friendly</button>
+    <button data-game="career" aria-pressed="false">Career</button>
+  </div>
   <nav id="steps" aria-label="Steps">
+    <button data-step="club" hidden>Club</button>
     <button data-step="team">Team</button>
     <button data-step="opponent">Opponent</button>
     <button data-step="tactics">Instructions</button>
@@ -24,6 +29,6 @@
 </header>
 <main id="main"><p class="loading" id="loading">Loading players</p></main>
 <div id="toast" role="status" aria-live="polite"></div>
-<script type="module" src="c55ce0c4b5/app.js"></script>
+<script type="module" src="aac7f75af4/app.js"></script>
 </body>
 </html>
