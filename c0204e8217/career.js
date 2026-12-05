@@ -991,13 +991,40 @@ export function simMatch(D, c) {
   const me = ownStrength(D, c), o = c.season.str[nf.opp] ?? 0, xi = xiIds(D, t), minutes = Object.fromEntries(xi.map((id) => [id, 90]));
   const inj = matchInjuries(D, c, xi), setup = { players: xi.map((id) => ({ id, role: who(D, id).role === 'GK' ? 'GK' : 'X' })), bench: t.bench.filter(Boolean).map((id) => ({ id, role: who(D, id).role === 'GK' ? 'GK' : 'X' })) }, used = new Set(), L = labels(D, t.formation);
   // as the engine would: the best unused bench man comes on at the injured man's minute, five changes at most
+  const placeOf = Object.fromEntries(Object.entries(t.slots).filter(([, id]) => id).map(([l, id]) => [id, l]));
   for (const x of [...inj].sort((a, b) => a.min - b.min)) {
     minutes[x.id] = x.min;
     const b = used.size < 5 ? benchFor(D, setup, x.slot, L[x.slot], used, (id) => levelOf(D, c, id)) : -1;
-    if (b >= 0) { used.add(b); minutes[setup.bench[b].id] = 90 - x.min; } else minutes[x.id] = 90;
+    if (b >= 0) { used.add(b); minutes[setup.bench[b].id] = 90 - x.min; placeOf[setup.bench[b].id] = x.slot; } else minutes[x.id] = 90;
     x.off = b >= 0;
   }
-  return applyMatch(D, c, { score: nf.home ? scoreOf(c, me, o, nf.neutral) : scoreOf(c, o, me, nf.neutral), minutes, injured: inj, rolled: xi });
+  const score = nf.home ? scoreOf(c, me, o, nf.neutral) : scoreOf(c, o, me, nf.neutral);
+  const goals = quickScorers(D, c, placeOf, minutes, score[nf.home ? 0 : 1], `scorer:${c.club}:${c.idx}:${nf.day}`);
+  return applyMatch(D, c, { score, minutes, goals, injured: inj, rolled: xi });
+}
+/** A place's scoring: a man's goals a 90 there and the place's usual finishing (P: the Premier League's 2026/27 rounds
+ * 1-11 from FPL, our men by their usual place, 306 goals; E: AM and wide midfielders counted as wide men). */
+const SCORING = { ST: [0.383, 0.72], W: [0.194, 0.62], CM: [0.167, 0.52], DM: [0.071, 0.44], FB: [0.047, 0.39], CB: [0.036, 0.33] };
+const scoringOf = (l) => SCORING[/GK/.test(l) ? '' : /CB$/.test(l) ? 'CB' : /^[LR]W?B$/.test(l) ? 'FB' : /DM$/.test(l) ? 'DM' : /CM$/.test(l) ? 'CM' : /^(AM|[LR]W|[LR]M)$/.test(l) ? 'W' : 'ST'];
+/** Who scored the coach's goals in a match worked out from club strength (before, nobody: a season he did not watch
+ * had no scorers). Each goal is an own goal 3.1% of the time (P: .093 of 3.00 goals a match, the scorecard's real row),
+ * else a man on the pitch's, by his place's rate, his minutes and his finishing against the place's usual, squared (E:
+ * within a place, the better half of finishers scored 1.7 times as often as the rest among strikers, 1.5 among central
+ * midfielders; too few goals elsewhere to say). Keyed dice, so the rest of the career rolls as it did. */
+function quickScorers(D, c, placeOf, minutes, n, key) {
+  const FIN = D.attrs.indexOf('finishing'), goals = {};
+  const men = Object.entries(minutes).filter(([id, m]) => m > 0 && placeOf[id]).map(([id, m]) => {
+    const g = scoringOf(placeOf[id]), f = (viewOf(D, c, id)?.a ?? who(D, id)?.a ?? [])[FIN] ?? 0;
+    return [id, g ? g[0] * (f / g[1]) ** 2 * (m / 90) : 0];
+  });
+  const sum = men.reduce((x, [, w]) => x + w, 0);
+  for (let k = 0; k < n; k++) {
+    if (!(sum > 0) || dice(c, `${key}:og${k}`) < 0.031) continue;
+    let r = dice(c, `${key}:${k}`) * sum;
+    const [id] = men.find(([, w]) => (r -= w) < 0) ?? men.at(-1);
+    goals[id] = (goals[id] || 0) + 1;
+  }
+  return goals;
 }
 
 // ---------- the dressing room: confidence, trust, one-to-ones, promises (stage 2, research 4.5) ----------

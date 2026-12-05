@@ -304,6 +304,8 @@ dialog.guide::backdrop { background: rgba(18, 49, 42, .72); }
 .gin li::marker { font-weight: 700; }
 .gin li b { display: block; font: 700 17px/1.2 var(--cond); }
 .gin .hint { margin: 16px 0 0; }
+.gin .whatsin { margin: 10px 0 0; }
+.gin .whatsin summary { cursor: pointer; min-height: 32px; padding-top: 6px; font-weight: 600; color: var(--soft); }
 .gin .x { position: absolute; top: 12px; right: 12px; width: 40px; min-height: 40px; padding: 0; border: 0; background: none; color: var(--soft); font-size: 26px; line-height: 1; }
 .gin .end { position: sticky; bottom: 0; display: flex; justify-content: flex-end; padding: 12px 0 20px; background: var(--enamel); }
 #toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); background: var(--ink); color: #fff; padding: 10px 18px; border-radius: 6px; font-weight: 600; opacity: 0; pointer-events: none; transition: opacity .15s; z-index: 20; max-width: calc(100vw - 32px); }

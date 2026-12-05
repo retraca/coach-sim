@@ -26,8 +26,8 @@ export function index(raw) {
   // until: the year of the June his contract runs to (Transfermarkt), null when unknown or in an older pack; last: his
   // league minutes in the last whole season (min is this season's while it runs), null in an older pack; value: his
   // Transfermarkt market value in euros, null when unknown or in an older pack
-  const players = raw.players.map(([id, name, c, role, level, foot, age, nat, shirt, min, pos, a, height, tend, weight, until = null, last = null, value = null]) => {
-    const p = { id, name, club: clubs[c].name, league: clubs[c].league, role, level: level / 1000, foot, age, nat, shirt, min, pos, a: a.map((x) => x / 1000), height, tend, weight, until, last, value };
+  const players = raw.players.map(([id, name, c, role, level, foot, age, nat, shirt, min, pos, a, height, tend, weight, until = null, last = null, value = null, lvEst = 0]) => {
+    const p = { id, name, club: clubs[c].name, league: clubs[c].league, role, level: level / 1000, foot, age, nat, shirt, min, pos, a: a.map((x) => x / 1000), height, tend, weight, until, last, value, lvEst: Boolean(lvEst) };
     p.key = plain(`${name} ${p.club}`);
     clubs[c].squad.push(p);
     return p;

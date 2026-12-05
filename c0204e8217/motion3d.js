@@ -105,7 +105,8 @@ export class Tape {
     // and, for the referee (b: the frame), around the men in his way
     const steer = (o, tx, ty, vmax, acc, gain, snap, b = -1) => {
       if (snap) { o.x = tx; o.y = ty; o.vx = o.vy = 0; return; }
-      const dx = tx - o.x, dy = ty - o.y, d = Math.hypot(dx, dy), want = d > 0.3 ? Math.min(vmax, gain * (d - 0.3)) / d : 0;
+      // no faster than he can stop from by the place (v = sqrt(2 a d)), so he does not run past it
+      const dx = tx - o.x, dy = ty - o.y, d = Math.hypot(dx, dy), want = d > 0.3 ? Math.min(vmax, gain * (d - 0.3), Math.sqrt(2 * acc * (d - 0.3))) / d : 0;
       let wx = dx * want, wy = dy * want;
       if (b >= 0) for (let i = 0; i < 22; i++) {
         const mx = o.x - F[b + i * 3] / 100, my = o.y - F[b + i * 3 + 1] / 100, m = Math.hypot(mx, my);
@@ -150,6 +151,10 @@ export class Tape {
       }
       steer(A[0], clamp(Math.min(l2, bx), 0, 52.5), -1, 7.5, 5, 2, snap);
       steer(A[1], clamp(Math.max(r2, bx), 52.5, 105), 69, 7.5, 5, 2, snap);
+      // halfway is the end of his beat: running at it, he stops there (5 Dec: braking at 5 m/s2, the far one ran
+      // 0.9 m into the other half, seed 29)
+      if (A[0].x > 52.5) { A[0].x = 52.5; A[0].vx = Math.min(0, A[0].vx); }
+      if (A[1].x < 52.5) { A[1].x = 52.5; A[1].vx = Math.max(0, A[1].vx); }
       const w = snap ? 1 : 1 - Math.exp(-dt / 1.0);
       play.x += (bx - play.x) * w; play.y += (by - play.y) * w;
       if (play.x < 47.5) R.d = 1; else if (play.x > 57.5) R.d = -1; else if (!R.d) R.d = play.x < 52.5 ? 1 : -1;
@@ -263,8 +268,10 @@ export class Tape {
         men.forEach((k, j) => { slot[k] = [r * Math.cos(face + best[j]), r * Math.sin(face + best[j])]; });
       });
       // the huddle breaks up 8-10 s after the goal, man by man, the scorer last
+      // (or sooner: see home below)
       const base = g + 8 + 2 * rnd(), hold = who.map((_, k) => base + (k ? 1.5 * rnd() : 1.5));
       const st = who.map((i) => { const m = this.raw(i, g, {}); return { x: m.x, y: m.y, vx: m.vx, vy: m.vy, f: m.f }; });
+      const home = who.map((i) => this.raw(i, last - 1, {}));
       const path = who.map(() => new Float32Array(n * 3)), end = who.map(() => last), there = who.map(() => null), tmp = {};
       for (let s = 0; s < n; s++) {
         const t = g + s * H;
@@ -272,12 +279,22 @@ export class Tape {
           const q = st[k];
           if (t > end[k]) { path[k].set([q.x, q.y, q.f], s * 3); continue; }
           let tx = q.x, ty = q.y, vm = 0, tv = null;
+          // he leaves the huddle in time to jog back to his place by 1 s before the kick-off at 4 m/s at most (the tape
+          // jogs them back at 3.6), and once the scorer has left nobody runs on into it: with a quick kick-off (30 s
+          // after the goal, 5 Dec, seed 2) men 45-58 m from their places stayed to g+10 and sprinted the last seconds
+          // at 7.5-9 m/s
+          if (t < hold[k] && (t > last - 2.5 - Math.hypot(home[k].x - q.x, home[k].y - q.y) / 4 || (k && t >= hold[0]))) hold[k] = t;
           if (t < hold[k]) {
             if (!k) { tx = T0[0]; ty = T0[1]; vm = vmax[0]; } else if (t >= g + beat[k]) { tx = st[0].x + slot[k][0]; ty = st[0].y + slot[k][1]; vm = vmax[k]; }
+          } else if (t < last - 2) {
+            // walking, or at the even pace that has him where his place will be 1 s before the kick-off (a full back
+            // who ran 40 m to the corner flag jogs part of the way back). Not after the tape's man: he jogs off at
+            // 3.6 m/s the moment the goal goes in, and chasing him ran men up to 6.8 m/s (5 Dec, seed 2)
+            tx = home[k].x; ty = home[k].y;
+            vm = Math.max(walk[k], Math.hypot(tx - q.x, ty - q.y) / (last - 1 - t));
           } else {
+            // the last 2 s: onto the tape's man, there or nearly, and back on the tape
             tv = this.raw(who[k], t, tmp); tx = tv.x; ty = tv.y;
-            // walking, or the pace that has him in place 5 s before the kick-off (a full back who ran 40 m to the
-            // corner flag jogs part of the way back)
             vm = Math.max(walk[k], Math.hypot(tx - q.x, ty - q.y) / Math.max(1, last - t - 1));
           }
           const dx = tx - q.x, dy = ty - q.y, d = Math.hypot(dx, dy);
@@ -286,7 +303,7 @@ export class Tape {
           else if (d > 1e-3) { const sp = Math.min(vm, 1.6 * d); wx = (dx / d) * sp; wy = (dy / d) * sp; }
           // nobody runs through a team-mate on the way in: a man coming from the far side goes round the others
           // (shoulder to shoulder is 0.58 m; a man at a sprint needs to see them sooner)
-          if (!tv && k) {
+          if (t < hold[k] && k) {
             const r = 0.5 + 0.12 * Math.hypot(q.vx, q.vy);
             for (let z = 0; z < N; z++) {
               if (z === k) continue;
@@ -295,7 +312,7 @@ export class Tape {
             }
           }
           let ax = (wx - q.vx) / H, ay = (wy - q.vy) / H;
-          const al = Math.hypot(ax, ay), amax = tv ? 2.5 : 5.5;
+          const al = Math.hypot(ax, ay), amax = t < hold[k] || ax * q.vx + ay * q.vy < 0 ? 5.5 : 2.5; // he pulls up as hard as he set off
           if (al > amax) { ax *= amax / al; ay *= amax / al; }
           q.vx += ax * H; q.vy += ay * H; q.x += q.vx * H; q.y += q.vy * H;
           if (Math.hypot(q.vx, q.vy) > 0.8) q.f = Math.atan2(q.vy, q.vx);
@@ -308,6 +325,17 @@ export class Tape {
           path[k].set([q.x, q.y, q.f], s * 3);
           if (tv && end[k] === last && d < 0.25 && Math.hypot(q.vx - tv.vx, q.vy - tv.vy) < 0.4) end[k] = Math.min(last, t + 1);
         }
+        // and never inside each other in the huddle: 0.5 m apart at the least, each pair pushed apart in turn, a few
+        // times over (the push above is soft: the last man in, going round the back of another to his place, passed
+        // 0.34 m from him, 5 Dec, seed 99). The scorer stands his ground.
+        for (let it = 0; it < 4; it++) for (let a = 0; a < N; a++) for (let b = a + 1; b < N; b++) {
+          if (t >= hold[a] || t >= hold[b]) continue;
+          const A = st[a], B = st[b], ox = B.x - A.x, oy = B.y - A.y, od = Math.hypot(ox, oy);
+          if (od >= 0.5 || od < 1e-4) continue;
+          const p = (0.5 - od) / od, wa = a ? 0.5 : 0;
+          A.x -= ox * p * wa; A.y -= oy * p * wa; B.x += ox * p * (1 - wa); B.y += oy * p * (1 - wa);
+        }
+        for (let k = 0; k < N; k++) path[k].set([st[k].x, st[k].y, st[k].f], s * 3);
       }
       const first = Math.min(...there.filter((x) => x !== null), Infinity);
       const hug = who.map((_, k) => (k ? (there[k] === null ? null : [there[k] - 0.2, hold[k] + 0.4]) : first < hold[0] ? [Math.max(g + 4.6, first), hold[0] + 0.4] : null));
@@ -374,7 +402,9 @@ export class Tape {
     if (from >= 0) dead.fill(1, from);
     const step = (k, c) => P(k + 1, c) - P(k, c);
     const jumpAt = (k) => k < 0 || k >= n - 1 || Math.hypot(step(k, 0), step(k, 1)) > 44 * dt ||
-      (dead[k] && dead[k + 1] && Math.hypot(step(k, 0) - (k > 0 ? step(k - 1, 0) : 0), step(k, 1) - (k > 0 ? step(k - 1, 1) : 0), step(k, 2) - (k > 0 ? step(k - 1, 2) : 0)) > 1);
+      // (from the stop's first frame: a foul whistled with the ball 2.15 m up has it on the grass in the next frame,
+      // seed 18, 5 Dec; that is the ball put down, not a 64 m/s fall)
+      (dead[k + 1] && Math.hypot(step(k, 0) - (k > 0 ? step(k - 1, 0) : 0), step(k, 1) - (k > 0 ? step(k - 1, 1) : 0), step(k, 2) - (k > 0 ? step(k - 1, 2) : 0)) > 1);
     // velocities at each frame, from the side with no touch in it
     const vin = new Float64Array(2 * n), vout = new Float64Array(2 * n);
     for (let k = 0; k < n; k++) {
@@ -690,8 +720,10 @@ export class Motion {
   /** The tape's ball, or a penalty in flight from the spot (see `beaten`). */
   flight(t, o = {}) {
     for (const p of this.pens) {
-      const s = Math.max(0, (t - p.ts) / p.dur);
-      if (t < p.ts - 0.2 || s > 1) continue;
+      // the net takes over at ts + dur, read back from (ts + dur + 0.12) - 0.12: a hair past the end by rounding,
+      // which fell through to the tape's ball, already on the center spot (5 Dec: 52 m in a frame, seed 7)
+      if (t < p.ts - 0.2 || t > p.ts + p.dur + 1e-6) continue;
+      const s = clamp((t - p.ts) / p.dur, 0, 1);
       const [x0, y0, z0] = p.from, [x1, y1, z1] = p.to, arc = 0.25;
       o.x = lerp(x0, x1, s); o.y = lerp(y0, y1, s); o.z = lerp(z0, z1, s) + 4 * arc * s * (1 - s);
       o.vx = (x1 - x0) / p.dur; o.vy = (y1 - y0) / p.dur; o.vz = (z1 - z0 + 4 * arc * (1 - 2 * s)) / p.dur; o.jump = false;
@@ -1222,7 +1254,12 @@ export class Motion {
       const mid = mul(add(s.hands[0], s.hands[1]), 0.5), hold = (Up.k === 'catch' && Up.keep && t > Up.t0) || (Up.k === 'throw' && t <= Up.t0);
       let w = 0, at = mid;
       if (Up.k === 'throw') { at = add(mid, s.cf.f, 0.02); w = t <= Up.t0 ? ease((t - Up.a - 0.1) / 0.2) : 0; }
-      else if (hold) { at = add(mid, s.cf.f, 0.06); w = env(t, Up.t0, Up.t0 + 0.1, Up.b - 0.3, Up.b); } // into his hands, not a jump
+      else if (hold) {
+        // into his hands, not a jump: from where his hands met it, not from the tape's ball, which drops to his feet
+        // the frame after a save (5 Dec: blended with that drop, a ball caught 2.7 m up fell 1.3 m in 1/60 s)
+        at = add(mid, s.cf.f, 0.06); w = env(t, Up.t0, Up.t0 + 0.1, Up.b - 0.3, Up.b);
+        if (t < Up.t0 + 0.1) { const c = this.flight(Up.t0, this.tmpC || (this.tmpC = {})); o.x = c.x; o.y = c.y; o.z = c.z; o.vx = o.vy = o.vz = 0; }
+      }
       if (w > 0) { o.x = lerp(o.x, at[0], w); o.y = lerp(o.y, at[1], w); o.z = lerp(o.z, at[2] - 0.11, w); o.vx *= 1 - w; o.vy *= 1 - w; o.vz *= 1 - w; o.held = true; s.release = { t: Up.k === 'throw' ? Up.t0 : Up.b, at: [o.x, o.y, o.z] }; }
       else if (s.release && t > s.release.t && t < s.release.t + 0.3) {
         // a throw leaves from the hands, not from the grass where the tape has it

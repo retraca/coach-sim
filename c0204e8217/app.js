@@ -50,6 +50,9 @@ function toast(text) {
 const lv = (x) => (x * 100).toFixed(1);
 /** In a career a man's level and an eleven's are as the seasons have made them; elsewhere the pack's. */
 const lvOf = (p) => (careerOn() ? C.levelOf(D, S.career, p.id) : p.level);
+/** A man's level as text; an estimate (no market value on record, or a lower-division man) as ~ and a whole number,
+ * with no tenth it does not have (and narrow enough for the list's level column on a phone). */
+const lvText = (p, x = lvOf(p)) => (p.lvEst || p.est ? `~${Math.round(x * 100)}` : lv(x));
 const xiLv = (t) => (careerOn() ? C.xiNow(D, S.career, t) : T.xiLevel(D, t));
 /** A gap in level in words, from the coach's side (E: under .75 a point is even, 2 a little, 4 clearly). */
 const paper = (mine, theirs) => { const d = (mine - theirs) * 100, a = Math.abs(d); return a < 0.75 ? 'about even on paper' : `${d > 0 ? 'you are' : 'they are'} ${a < 2 ? 'a little stronger' : a < 4 ? 'stronger' : 'much stronger'} on paper`; };
@@ -135,7 +138,7 @@ function board(team, { side = 'home', onslot, sel, note } = {}) {
       'aria-label': p ? `${l}: ${p.name}` : `${l}: empty`,
     }, h('span.disc', {}, p ? String(p.shirt || l) : l), h('span.tape', {}, p ? last(p.name) : 'Pick'),
     // a career's freshness keeps its own color beside a position warning
-    p && h(`span.sub${f < 0.85 ? `.${fitName(f)}` : ''}`, {}, `${l} `, n ? h(`span.${n[1]}`, {}, n[0]) : lv(lvOf(p)), f < 0.85 && h(`i.fit.${fitName(f)}`, { title: 'Not a usual position' }, f >= 0.6 ? ' off role' : ' out of position'))));
+    p && h(`span.sub${f < 0.85 ? `.${fitName(f)}` : ''}`, {}, `${l} `, n ? h(`span.${n[1]}`, {}, n[0]) : lvText(p), f < 0.85 && h(`i.fit.${fitName(f)}`, { title: 'Not a usual position' }, f >= 0.6 ? ' off role' : ' out of position'))));
   }
   new ResizeObserver(() => fitTapes(b)).observe(b);
   return b;
@@ -179,7 +182,7 @@ function viewTeam() {
   const fresh = c && C.forecast(D, c).fresh, note = c && ((p) => { const s = C.freshShown(fresh[p.id] ?? 1); return [`${s.pct}%`, `band-${s.band}`]; });
   const bench = h('div.bench', {}, h('h3', {}, 'Bench'), h('div.benchrow', {}, T.BENCH_JOBS.map(([, name], k) => {
     const p = D.byId.get(t.bench[k]), s = `b${k}`, n = p && note && note(p);
-    return h(`button.man${p ? '' : '.empty'}${S.sel === s ? '.sel' : ''}`, { onclick: () => selectSlot(s) }, h('b', {}, p ? last(p.name) : name), h('small', {}, p ? (n ? [`${name} `, h(`span.${n[1]}`, {}, n[0])] : `${name} ${lv(p.level)}`) : 'Pick'));
+    return h(`button.man${p ? '' : '.empty'}${S.sel === s ? '.sel' : ''}`, { onclick: () => selectSlot(s) }, h('b', {}, p ? last(p.name) : name), h('small', {}, p ? (n ? [`${name} `, h(`span.${n[1]}`, {}, n[0])] : `${name} ${lvText(p, p.level)}`) : 'Pick'));
   })));
   const left = h('section.side', { 'aria-label': 'Your team' },
     h('div.bar', {},
@@ -262,7 +265,7 @@ function card(p0) {
     h('div.attrs', {}, rows.map(([n, v]) => h('div.attr', {}, h('span', {}, n), h('span.track', {}, h('span.fill', { style: { width: `${Math.round(v * 100)}%` } })), h('span.num', {}, String(Math.round(v * 100)))))),
     p.made ? h('small.note', {}, home && home !== c?.club ? `A player the game made up for ${home}: not a real player, with no match data.` : 'A youngster the game made up for your academy: not a real player, with no match data.')
       : p.est ? h('small.note', {}, 'A lower-division player: his name, number and position are real (his club\'s squad list); his abilities are our estimate from his division, not a rating.')
-      : p.league !== 'Premier League' && h('small.note', {}, 'Abilities estimated from level, position, age and height. Only Premier League players have match data.'),
+      : p.league !== 'Premier League' && h('small.note', {}, `${p.lvEst ? 'His level is our estimate (the ~ in lists): he has no market value on record, so we gave him one from the lower end of his club\'s squad. ' : ''}Abilities estimated from level, position, age and height. Only Premier League players have match data.`),
     lookEditor(p));
 }
 /** How the seasons change him, in words (stage 3a): his age and contract, how he changed since last season and why,
@@ -312,7 +315,7 @@ function drawRows() {
       h('span.who', {}, h('b', {}, p.name), h('small', {}, c ? [age ? `${age}, ` : '', h(`span.band-${s.band}`, {}, `${s.pct}%`), ` fresh, ${C.SHARP[C.sharpIdx(ps?.sharp ?? 0.8)]}`] : `${p.club}${p.age ? `, ${p.age}` : ''}`)),
       h('span.pos', {}, Object.entries(p.pos).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => k).join(' ')),
       lab && h(`span.fit.${fitName(f)}`, {}, f >= 0.85 ? 'Natural' : f >= 0.6 ? 'Can do' : 'Wrong role'),
-      h('span.lv', {}, ai >= 0 ? String(Math.round(p.a[ai] * 100)) : lv(p.level)));
+      h('span.lv', {}, ai >= 0 ? String(Math.round(p.a[ai] * 100)) : lvText(p, p.level)));
   }), ...(n > cap && phone() ? [h('button.more', { onclick: () => { S.more = cap + 40; drawRows(); } }, 'Show 40 more')] : []));
 }
 function choose(p) {
@@ -372,7 +375,7 @@ function careerOpponent() {
   for (const [l, v] of Object.entries(S.team.instr)) if (v.startsWith('mark:')) delete S.team.instr[l];
 }
 const theirBoard = (o) => h('section.side', {}, h('div.bar', {}, h('h2', {}, o.name), h('span.level', {}, o.formation)), h('div.boardrow', {}, board(o, { side: 'away' }),
-  h('div.bench', {}, h('h3', {}, 'Bench'), h('div.benchrow', {}, o.bench.map((id) => D.byId.get(id)).filter(Boolean).map((p) => h('div.man', {}, h('b', {}, last(p.name)), h('small', {}, `${Object.keys(p.pos)[0]} ${lv(lvOf(p))}`)))))));
+  h('div.bench', {}, h('h3', {}, 'Bench'), h('div.benchrow', {}, o.bench.map((id) => D.byId.get(id)).filter(Boolean).map((p) => h('div.man', {}, h('b', {}, last(p.name)), h('small', {}, `${Object.keys(p.pos)[0]} ${lvText(p)}`)))))));
 function viewScout() {
   const c = S.career, nf = C.nextFixture(c), o = S.opp, tb = C.table(c), at = (club) => C.ordinal(tb.findIndex((r) => r.club === club) + 1);
   main.replaceChildren(h('div.two.even', {},
