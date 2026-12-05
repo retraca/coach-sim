@@ -102,7 +102,8 @@ export function scout(D, you) {
   if (asked('meet') === 5 || asked('line') === 3) add('You sit deep: keep the ball and move you around.', { 'Keep the ball': 0.2, 'Down the sides': 0.15 });
   if (asked('meet') === 1 || asked('lost') === 1) add('You press hard: go over the press.', { 'Go long': 0.15, 'Keep the ball': -0.1, 'Hit on the break': 0.1 });
   if (you.formation.startsWith('3')) add('You play three at the back: attack the space outside them.', { 'Down the sides': 0.15, 'Press high': 0.1 });
-  if (!notes.length) notes.push('No clear weakness, so it plays its own game.');
+  // the trials still pick the plan, so this must not promise its own game (5 Dec QA: "plays its own game", then press high)
+  if (!notes.length) notes.push('No clear weakness in your team, so it goes with the plan that did best in its trial matches.');
   return { notes, gain };
 }
 

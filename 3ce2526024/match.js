@@ -11,8 +11,10 @@ const CHECKS = [45, 60, 75];
 export const SUB_BENCH = 100;
 
 export class Match {
-  constructor(D, you, ai, { venue, seed, play, second, opponent }) {
-    Object.assign(this, { D, you: structuredClone(you), ai: structuredClone(ai), venue, seed, play, opponent });
+  /** extra(meta, setup): orders the match owes before anyone's (a career's injuries), worked out against the match as
+   * last played, with the feed notes that go with them: { orders, notes }. */
+  constructor(D, you, ai, { venue, seed, play, second, opponent, extra }) {
+    Object.assign(this, { D, you: structuredClone(you), ai: structuredClone(ai), venue, seed, play, opponent, extra });
     this.mine = venue === 'away' ? 1 : 0;
     this.base = [toSetup(D, this.you), toSetup(D, this.ai, { ai: true, name: ai.name })];
     this.orders = []; // engine orders, yours and the AI's
@@ -30,7 +32,16 @@ export class Match {
   }
   async start() { await this.simulate(); }
   async simulate() {
-    const r = await this.play(matchInput(this.base[0], this.base[1], this.venue, this.orders, this.seed), true);
+    // the extra orders depend on the match (a man already off is spared), so play until they stop changing
+    let x = { orders: [], notes: [] }, r;
+    for (let pass = 0; pass < 3; pass++) {
+      r = await this.play(matchInput(this.base[0], this.base[1], this.venue, [...this.orders, ...x.orders].sort((a, b) => a.tick - b.tick), this.seed), true);
+      if (!this.extra) break;
+      const next = this.extra(r.meta, this.base[0]), same = JSON.stringify(next.orders) === JSON.stringify(x.orders);
+      x = next;
+      if (same) break;
+    }
+    this.extraOut = x;
     this.meta = r.meta;
     this.frames = r.frames;
     const K = (n) => this.meta.kinds.indexOf(n);
@@ -206,7 +217,7 @@ export class Match {
       else if (e[1] === K.ht) out.push({ tick: e[0], team: -1, kind: 'whistle', text: 'Half-time' });
     });
     for (const [tk, t, k] of this.meta.shapes) if (tk <= tick) out.push({ tick: tk, team: t, kind: 'order', text: `AI coach changes to ${FORMATIONS[k]}` });
-    for (const [tk, t, text] of this.notes) if (tk <= tick) out.push({ tick: tk, team: t, kind: 'order', text });
+    for (const [tk, t, text] of [...this.notes, ...(this.extraOut?.notes ?? [])]) if (tk <= tick) out.push({ tick: tk, team: t, kind: 'order', text });
     return out.sort((a, b) => b.tick - a.tick);
   }
   highlightWindows() {

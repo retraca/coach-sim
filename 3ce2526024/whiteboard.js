@@ -19,6 +19,8 @@ export const PHASES = [
 ];
 export const phaseOf = (askId) => PHASES.find((p) => p.asks.includes(askId));
 const SPAN = 75, W = 68, L = 105;
+/** The most a man can be moved each way, in m: the engine clamps a move to the same (world.rs, `board`). */
+export const MAX_MOVE = 40;
 
 /** The engine's six moves for each man, in slot order; undefined when nobody is moved. */
 export function boardSetup(labels, board) {
@@ -163,8 +165,8 @@ export function words(ph, { plan, instr, board, nameOf, theirName }) {
   return { say, moved };
 }
 /** "6 m higher, 4 m to the left". */
-export function moveText([dx, dy]) {
-  const p = [];
+export function moveText(d) {
+  const [dx, dy] = d.map((v) => Math.max(-MAX_MOVE, Math.min(MAX_MOVE, v))), p = [];
   if (Math.abs(dx) >= 0.5) p.push(`${Math.round(Math.abs(dx))} m ${dx > 0 ? 'higher' : 'deeper'}`);
   if (Math.abs(dy) >= 0.5) p.push(`${Math.round(Math.abs(dy))} m ${dy > 0 ? 'to our left' : 'to our right'}`);
   return p.join(', ') || 'a touch';
@@ -180,7 +182,7 @@ const f1 = (n) => n.toFixed(2);
  * Draw a phase into an svg and make our men (and the ball, sideways) movable.
  * spots: 22 places from the engine, ours first. onmove(label, [dx, dy] or null), onball(y).
  */
-export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, onmove, onball, selected, onselect }) {
+export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, onmove, onball, selected, onselect, stood }) {
   const X = (y) => W - y, Y = (x) => ph.from + SPAN - x;
   const keep = (x, y) => [Math.max(1, Math.min(101, x)), Math.max(1.2, Math.min(66.8, y))];
   svg.setAttribute('viewBox', `-1 -1 ${W + 2} ${SPAN + 2}`);
@@ -195,13 +197,22 @@ export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, 
   g.append(el('circle', { cx: 34, cy: Y(52.5), r: 9.15, class: 'wl' }));
   for (const e of [0, 1]) { const x = (d) => (e ? L - d : 0); rect(x(16.5), 13.84, 16.5, 40.32); rect(x(5.5), 24.84, 5.5, 18.32); g.append(el('rect', { x: 30.34, y: e ? Y(L) - 1.4 : Y(0), width: 7.32, height: 1.4, class: 'wl' })); }
 
-  const mine = me.map((m, k) => { const d = board?.[m.label]?.[ph.id], s = spots[k]; return { ...m, k, base: s, at: d && ph.move !== undefined ? keep(s[0] + d[0], s[1] + d[1]) : s, moved: Boolean(d) && ph.move !== undefined }; });
+  const lim = (v) => Math.max(-MAX_MOVE, Math.min(MAX_MOVE, v));
+  const mine = me.map((m, k) => { const d = board?.[m.label]?.[ph.id], s = spots[k]; return { ...m, k, base: s, at: d && ph.move !== undefined ? keep(s[0] + lim(d[0]), s[1] + lim(d[1])) : s, moved: Boolean(d) && ph.move !== undefined }; });
   const opp = them.map((m, k) => ({ ...m, k, at: spots[11 + k] }));
 
   function ink() {
     inkG.replaceChildren();
     under.replaceChildren();
     notes.replaceChildren();
+    // where each man stood on average in the last match (app.js `ringsOf`), tied to his disc when it is far
+    for (const m of mine) {
+      const r = stood?.[m.label];
+      if (!r) continue;
+      const p = [X(r[1]), Y(r[0])], q = [X(m.at[1]), Y(m.at[0])], d = Math.hypot(p[0] - q[0], p[1] - q[1]);
+      if (d > 3.4) under.append(el('path', { d: `M${f1(q[0] + ((p[0] - q[0]) / d) * 2.2)} ${f1(q[1] + ((p[1] - q[1]) / d) * 2.2)}L${f1(p[0] - ((p[0] - q[0]) / d) * 1.3)} ${f1(p[1] - ((p[1] - q[1]) / d) * 1.3)}`, class: 'wstoodl' }));
+      under.append(el('circle', { cx: f1(p[0]), cy: f1(p[1]), r: 1.3, class: 'wstood' }));
+    }
     for (const m of mine) if (m.moved) under.append(el('circle', { cx: X(m.base[1]), cy: Y(m.base[0]), r: 1.6, class: 'wghost' }), el('path', { d: `M${X(m.base[1])} ${Y(m.base[0])}L${X(m.at[1])} ${Y(m.at[0])}`, class: 'wmove' }));
     for (const k of marks(ph, { me: mine, them: opp, ball, plan, instr })) {
       const cls = k.theirs ? ' th' : '';
@@ -265,7 +276,8 @@ export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, 
     tagOf.set(m, tag);
     place();
     const put = (at, done) => {
-      m.at = keep(...at);
+      // the engine takes a move of up to MAX_MOVE m each way, so the board stops there too
+      m.at = keep(...[0, 1].map((c) => Math.max(m.base[c] - MAX_MOVE, Math.min(m.base[c] + MAX_MOVE, at[c]))));
       if (dist(m.at, m.base) < 0.8) m.at = m.base;
       m.moved = m.at !== m.base;
       tag.classList.toggle('moved', m.moved);
@@ -277,7 +289,7 @@ export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, 
       tag.setAttribute('tabindex', '0');
       tag.setAttribute('role', 'button');
       tag.setAttribute('aria-label', `${m.label} ${m.full}${m.moved ? `, ${moveText([m.at[0] - m.base[0], m.at[1] - m.base[1]])}` : ''}. Arrow keys move him a meter, Delete puts him back.`);
-      drag(svg, tag, (p) => put(p), (p, moved) => (moved ? put(p, true) : onselect(m.label)), () => m.at);
+      drag(svg, tag, (p) => put(p), (p, moved) => (moved ? put(p, true) : onselect(m.label)), () => m.at, selected === m.label);
       tag.addEventListener('keydown', (e) => {
         const step = { ArrowUp: [1, 0], ArrowDown: [-1, 0], ArrowLeft: [0, 1], ArrowRight: [0, -1] }[e.key];
         if (step) { e.preventDefault(); put([m.at[0] + step[0], m.at[1] + step[1]], true); }
@@ -289,14 +301,27 @@ export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, 
   }
   placeBall();
   men.append(ballG);
-  if (onball) drag(svg, ballG, (p) => { ball = [ball[0], Math.max(3, Math.min(65, p[1]))]; placeBall(); }, (p, moved) => moved && onball(ball[1]), () => ball);
+  // the ball only slides sideways, so a finger going up or down on it still scrolls the page (touch-action: pan-y)
+  if (onball) drag(svg, ballG, (p) => { ball = [ball[0], Math.max(3, Math.min(65, p[1]))]; placeBall(); }, (p, moved) => moved && onball(ball[1]), () => ball, true, true);
   ink();
 
-  function drag(root, node, move, end, start) {
-    node.addEventListener('touchstart', (e) => e.preventDefault(), { passive: false }); // a finger on a man moves him, not the page
+  /** On a touch screen a finger on a man scrolls the page unless he was tapped first: a thumb scrolling past the
+   *  board on a phone used to drag whoever it landed on (a swipe on van Dijk moved him 52 m upfield, 5 Dec). A tap
+   *  picks him (onselect), the next drag moves him. A mouse drags at once. */
+  function drag(root, node, move, end, start, picked = true, sideways = false) {
+    node.addEventListener('touchstart', (e) => { if (picked && !sideways) e.preventDefault(); }, { passive: false });
     node.addEventListener('pointerdown', (e) => {
       if (e.button) return;
-      e.preventDefault();
+      if (e.pointerType === 'touch' && !picked) {
+        // not picked: let the page scroll, and a finger that lifts where it landed is a tap that picks him
+        const x0 = e.clientX, y0 = e.clientY;
+        const up = (ev) => { off(); if (Math.hypot(ev.clientX - x0, ev.clientY - y0) < 10) end(null, false); };
+        const off = () => { node.removeEventListener('pointerup', up); node.removeEventListener('pointercancel', off); };
+        node.addEventListener('pointerup', up);
+        node.addEventListener('pointercancel', off);
+        return;
+      }
+      if (!sideways || e.pointerType !== 'touch') e.preventDefault();
       node.setPointerCapture(e.pointerId);
       const at = (ev) => { const r = root.getScreenCTM().inverse(), q = new DOMPoint(ev.clientX, ev.clientY).matrixTransform(r); return [ph.from + SPAN - q.y, W - q.x]; };
       const p0 = at(e), s0 = start();
@@ -308,7 +333,8 @@ export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, 
         last = [s0[0] + p[0] - p0[0], s0[1] + p[1] - p0[1]];
         move(last);
       };
-      const stop = () => { node.removeEventListener('pointermove', go); node.removeEventListener('pointerup', stop); node.removeEventListener('pointercancel', stop); end(last, moved); };
+      // a cancel (the page took the finger for a scroll, or the system took it) puts him back where he was
+      const stop = (ev) => { node.removeEventListener('pointermove', go); node.removeEventListener('pointerup', stop); node.removeEventListener('pointercancel', stop); if (ev.type === 'pointercancel') { if (moved) move(s0); return; } end(last, moved); };
       node.addEventListener('pointermove', go);
       node.addEventListener('pointerup', stop);
       node.addEventListener('pointercancel', stop);

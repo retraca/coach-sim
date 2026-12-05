@@ -132,23 +132,28 @@ export function emptyTeam(name = 'My team', formation = '4-3-3') {
   return { name, formation, slots: {}, bench: [], plan: Array(N_ASKS).fill(0), key: [], cards: [], instr: {}, board: {} };
 }
 export const isFull = (D, t) => labels(D, t.formation).every((l) => D.byId.has(t.slots[l]));
-export function xiLevel(D, t) {
+/** The eleven's mean level; a career passes its own reading of a man's level now (after development). */
+export function xiLevel(D, t, lv = (p) => p.level) {
   const ps = labels(D, t.formation).map((l) => D.byId.get(t.slots[l])).filter(Boolean);
-  return ps.length ? ps.reduce((s, p) => s + p.level, 0) / ps.length : 0;
+  return ps.length ? ps.reduce((s, p) => s + lv(p), 0) / ps.length : 0;
 }
 
 /** A change of shape keeps the eleven and puts each man where he fits best. */
 export function reshape(D, t, formation) {
   const ids = labels(D, t.formation).map((l) => t.slots[l]).filter(Boolean);
-  const old = t.slots, oldInstr = t.instr;
+  const old = t.slots, oldInstr = t.instr, oldBoard = t.board || {};
+  const roleWas = Object.fromEntries(D.formations[t.formation]), roleNow = Object.fromEntries(D.formations[formation]);
   t.formation = formation;
   t.slots = place(D, formation, ids);
   t.instr = {};
-  t.board = {}; // drawn for the old shape
+  t.board = {};
   for (const [l, id] of Object.entries(t.slots)) {
     const was = Object.keys(old).find((k) => old[k] === id);
     const v = oldInstr[was];
     if (v && (v.startsWith('mark:') ? l !== 'GK' : instrFor(D, formation, l).some(([k]) => k === v))) t.instr[l] = v;
+    // the whiteboard: a man who keeps his role keeps what was drawn for him, as in a match (World::set_formation);
+    // the others take the new shape's places
+    if (oldBoard[was] && roleWas[was] === roleNow[l]) t.board[l] = oldBoard[was];
   }
 }
 
@@ -158,9 +163,15 @@ export function reshape(D, t, formation) {
 // and speeds were fitted on). Without the lift, a season of real clubs scored 2.2 a match (real 2.7). Keeper-only
 // ratings sit on the engine's scale already (handling .62 v .65).
 export const PACK_LIFT = 0.05;
-function attrs(D, p) {
-  const a = {};
-  D.attrs.forEach((k, i) => { a[k] = k.startsWith('gk_') ? p.a[i] : Math.min(0.98, p.a[i] + PACK_LIFT); });
+/** phys below 1 (a tired, rusty or unfit man in a career) costs speed and stamina in full and every other
+ * attribute a third as much (career-mode research 4.2). dev (career only, from the second season): what his
+ * development and ageing did to each ability since the pack, a factor per ability (career.js devFor). */
+function attrs(D, p, phys = 1, speed = 1, dev = null) {
+  const a = {}, rest = 1 - (1 - phys) / 3;
+  D.attrs.forEach((k, i) => {
+    const x = dev ? Math.min(0.98, p.a[i] * dev[i]) : p.a[i], v = k.startsWith('gk_') ? x : Math.min(0.98, x + PACK_LIFT);
+    a[k] = (phys === 1 ? v : v * (k === 'top_speed' || k === 'stamina' ? phys : rest)) * (k === 'top_speed' ? speed : 1);
+  });
   a.height = p.height;
   return a;
 }
@@ -174,11 +185,32 @@ export function shirter() {
     return n;
   };
 }
+// how often he tries each thing against his role (sim::Tend, pack element 13); a man with no data plays at the role's rates.
+// weight (element 14, kg): mass beyond his height counts in the air; unknown (0) weighs what his height says
+const TEND = ['takeon', 'shot_in', 'shot_out', 'cross', 'through', 'long', 'header', 'aerial', 'foul', 'pk', 'fk'];
+const tendOf = (p) => ({
+  ...(p.tend ? { tend: Object.fromEntries(TEND.map((k, i) => [k, p.tend[i]])) } : {}),
+  ...(p.weight ? { weight: p.weight } : {}),
+  // strong foot (element 5): a wide forward on his weaker foot's side cuts inside onto the strong one
+  ...(p.foot === 'right' ? { foot: 1 } : p.foot === 'left' ? { foot: -1 } : {}),
+});
+// time together (decision 8): 1 - exp(-minutes / 1500) at 76 minutes a 2025/26 start shared, for each pair of the
+// eleven and bench that D.starts can tell; the engine plays the rest as a typical pair (`CHEM_MID`)
+const pairsOf = (D, ids) => {
+  const men = ids.map((id) => D.byId.get(id)).filter(Boolean);
+  const pairs = [];
+  men.forEach((a, i) => men.slice(i + 1).forEach((b) => {
+    const s = D.starts?.(a, b);
+    if (s != null) pairs.push([a.id, b.id, Math.round(1000 * (1 - Math.exp((-s * 76) / 1500))) / 1000]);
+  }));
+  return pairs.length ? { pairs } : {};
+};
 export function toSetup(D, t, { ai = false, name = t.name } = {}) {
   const shirt = shirter();
-  const man = (p, role, instr) => ({ id: p.id, role, shirt: shirt(p.shirt), attrs: attrs(D, p),
+  // t.cond (career only): each man's condition and what he knows of each principle, from career.js condMap
+  const man = (p, role, instr, c = t.cond?.[p.id]) => ({ id: p.id, role, shirt: shirt(p.shirt), attrs: attrs(D, p, c?.phys ?? 1, c?.speed ?? 1, c?.dev),
     // a principle that is off is still half known, so switching it on in a match works, only less well
-    mastery: HABITS.map((on) => (on ? 0.75 : 0.5)), emax: 0.8, instr, name: p.name });
+    mastery: c?.mastery ?? HABITS.map((on) => (on ? 0.75 : 0.5)), emax: c?.emax ?? 0.8, instr, name: p.name, ...tendOf(p) });
   return {
     name,
     players: D.formations[t.formation].map(([l, role]) => man(D.byId.get(t.slots[l]), role, instrEngine(t.instr[l]))),
@@ -186,5 +218,6 @@ export function toSetup(D, t, { ai = false, name = t.name } = {}) {
     active: HABITS, formation: t.formation, ai_coach: ai, manual_subs: !ai,
     board: boardSetup(labels(D, t.formation), t.board),
     bench: t.bench.filter(Boolean).map((id) => { const p = D.byId.get(id); return man(p, p.role, 'None'); }),
+    ...pairsOf(D, [...D.formations[t.formation].map(([l]) => t.slots[l]), ...t.bench.filter(Boolean)]),
   };
 }
