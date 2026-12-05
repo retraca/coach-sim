@@ -394,6 +394,23 @@ button.link.inline { width: auto; min-height: 32px; color: var(--cobalt); text-d
 .srow .picks { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 2px; }
 .srow .picks button { min-height: 36px; padding: 4px 12px; }
 .srow .picks button.on { background: var(--ink); border-color: var(--ink); color: #fff; }
+/* the transfer window (stage 3b): the request form, each request with its names, offers answered, men out on loan */
+.reqform { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px 10px; margin: 6px 0 4px; }
+.reqform label { display: flex; flex-direction: column; gap: 2px; flex: 1 1 130px; min-width: 0; }
+/* the place and how he plays on one line, wide enough for their longest choices; age, priority and the button below */
+.reqform label:first-child { flex-basis: 250px; }
+.reqform label:nth-child(2) { flex: 1.5 1 380px; }
+.reqform label small { color: var(--soft); font-weight: 600; }
+.reqform button.go { flex: 1 1 150px; }
+.req { margin: 12px 0 0; padding: 8px 0 0; border-top: 2px solid var(--steel); }
+.req .reqhead { margin: 0 0 2px; }
+.req > .picks { display: flex; flex-wrap: wrap; gap: 6px; margin: 6px 0 0; }
+.req > .picks button { min-height: 36px; padding: 4px 12px; }
+.summer p.done { color: var(--soft); margin: 6px 0; padding-bottom: 6px; border-bottom: 1px solid var(--steel); }
+.loans { list-style: none; margin: 4px 0 0; padding: 0; }
+.loans li { padding: 6px 0; border-bottom: 1px solid var(--steel); }
+.window summary { cursor: pointer; min-height: 36px; padding-top: 4px; }
+.window summary b { font: 700 18px/1.2 var(--cond); }
 .others summary, .round summary { cursor: pointer; font-weight: 600; min-height: 36px; padding-top: 8px; }
 .inj { list-style: none; margin: 4px 0 0; padding: 0; }
 .inj li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 8px; padding: 6px 0; border-bottom: 1px solid var(--steel); }
@@ -442,6 +459,7 @@ button.link.inline { width: auto; min-height: 32px; color: var(--cobalt); text-d
   .club > .col { display: contents; }
   .clubhead { order: 1; }
   .week { order: 2; }
+  .window { order: 2; }
   .injuries { order: 2; }
   .inbox { order: 3; }
   .boardroom { order: 3; }

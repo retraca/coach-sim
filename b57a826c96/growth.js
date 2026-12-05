@@ -50,11 +50,18 @@ export const WEIGHTS = {
 export const CLASS_NAME = { f: 'forward', w: 'winger', cm: 'central midfielder', fb: 'full back', cb: 'center back', gk: 'keeper' };
 const POS_CLASS = { GK: 'gk', CB: 'cb', RB: 'fb', LB: 'fb', DM: 'cm', CM: 'cm', AM: 'cm', RM: 'w', LM: 'w', RW: 'w', LW: 'w', CF: 'f', SS: 'f' };
 const ROLE_CLASS = { GK: 'gk', RCB: 'cb', LCB: 'cb', RB: 'fb', LB: 'fb', DM: 'cm', RCM: 'cm', LCM: 'cm', RW: 'w', LW: 'w', ST: 'f' };
+// a man's class and level weights never change once he is made (the transfer market asks for them thousands of times
+// a summer): kept per man
+const CLS = new WeakMap(), COEF = new WeakMap();
 /** His position class from where he plays most. */
 export function classOf(p) {
+  let k = CLS.get(p);
+  if (k) return k;
   let best = null, bs = -1;
-  for (const [k, v] of Object.entries(p.pos ?? {})) if (v > bs && POS_CLASS[k]) { bs = v; best = k; }
-  return best ? POS_CLASS[best] : ROLE_CLASS[p.role] ?? 'cm';
+  for (const [x, v] of Object.entries(p.pos ?? {})) if (v > bs && POS_CLASS[x]) { bs = v; best = x; }
+  k = best ? POS_CLASS[best] : ROLE_CLASS[p.role] ?? 'cm';
+  CLS.set(p, k);
+  return k;
 }
 const bucket = (g) => (g === 'speed' || g === 'sprints' ? 'phys' : g);
 /** Per ability: the group multiplier (17 numbers, D.attrs order) that the engine and the card apply. */
@@ -64,10 +71,17 @@ export const attrsNow = (D, p, dv) => (dv ? p.a.map((x, i) => clamp(x * dv[GI[gr
 /** His level now: the starting level moved by the mean change of each kind of ability, weighted for his position. */
 export function levelNow(D, p, dv) {
   if (!dv) return p.level;
-  const W = WEIGHTS[classOf(p)], sum = {}, n = {};
-  D.attrs.forEach((k, i) => { const b = bucket(groupOf(k)); sum[b] = (sum[b] ?? 0) + p.a[i] * (dv[GI[groupOf(k)]] - 1); n[b] = (n[b] ?? 0) + 1; });
+  // the change is linear in each group's multiplier: his weights per group are worked out once
+  let w = COEF.get(p);
+  if (!w || w.a !== p.a) {
+    const W = WEIGHTS[classOf(p)], n = {};
+    for (const k of D.attrs) { const b = bucket(groupOf(k)); n[b] = (n[b] ?? 0) + 1; }
+    w = { a: p.a, g: GROUPS.map(() => 0) };
+    D.attrs.forEach((k, i) => { const b = bucket(groupOf(k)); if (W[b]) w.g[GI[groupOf(k)]] += (W[b] * p.a[i]) / n[b]; });
+    COEF.set(p, w);
+  }
   let d = 0;
-  for (const [b, w] of Object.entries(W)) d += (w * (sum[b] ?? 0)) / (n[b] || 1);
+  for (let k = 0; k < w.g.length; k++) d += w.g[k] * (dv[k] - 1);
   return p.level + d;
 }
 /** Where his level goes from here with average minutes and no luck: the highest it reaches and at what age. */

@@ -9,6 +9,7 @@ import { MAX_MOVE, PHASES, drawBoard, moveText, phaseCount, phaseOf, words } fro
 import * as SD from './stood.js';
 import * as C from './career.js';
 import * as G from './growth.js';
+import * as M from './market.js';
 
 const $ = (q, el = document) => el.querySelector(q);
 const main = $('#main');
@@ -251,20 +252,20 @@ function lookEditor(p) {
 }
 function card(p0) {
   // in a career a man is as the seasons have made him: his abilities and level now, his club now
-  const c = careerOn() ? S.career : null, p = c ? C.viewOf(D, c, p0.id) ?? p0 : p0, age = c ? C.ageOf(c, p) : p.age;
+  const c = careerOn() ? S.career : null, p = c ? C.viewOf(D, c, p0.id) ?? p0 : p0, age = c ? C.ageText(c, p) : p.age, home = D.byId.get(p.id)?.club;
   const rows = (p.role === 'GK' ? SHOW_GK : SHOW).map(([n, k]) => [n, p.a[D.attrs.indexOf(k)]]);
   return h('div.card', {},
     h('div.cardhead', {}, h('b', {}, p.name), h('span', {}, `${p.club}${age ? `, ${age}` : ''}${p.nat ? `, ${p.nat}` : ''}${p.foot ? `, ${p.foot} foot` : ''}, ${p.height} cm`)),
     c?.players[p.id] ? condCard(c, p, false) : c && growthCard(c, p, false),
     h('div.attrs', {}, rows.map(([n, v]) => h('div.attr', {}, h('span', {}, n), h('span.track', {}, h('span.fill', { style: { width: `${Math.round(v * 100)}%` } })), h('span.num', {}, String(Math.round(v * 100)))))),
-    p.made ? h('small.note', {}, 'A youngster the game made up for your academy: not a real player, with no match data.')
+    p.made ? h('small.note', {}, home && home !== c?.club ? `A player the game made up for ${home}: not a real player, with no match data.` : 'A youngster the game made up for your academy: not a real player, with no match data.')
       : p.league !== 'Premier League' && h('small.note', {}, 'Abilities estimated from level, position, age and height. Only Premier League players have match data.'),
     lookEditor(p));
 }
 /** How the seasons change him, in words (stage 3a): his age and contract, how he changed since last season and why,
  * and the scouts' guess at his ceiling as a band (their reports are noisy; his true path stays hidden). */
 function growthCard(c, p, head = true) {
-  const age = C.ageOf(c, p), k = C.contractOf(D, c, p.id), ch = C.changeOf(D, c, p.id), b = C.ceilingOf(D, c, p.id);
+  const age = C.ageText(c, p), k = C.contractOf(D, c, p.id), ch = C.changeOf(D, c, p.id), b = C.ceilingOf(D, c, p.id);
   const deal = k && `Contract ${k.text}: ${k.words}${k.est ? ' (our estimate: the records we have do not give it)' : ''}.`, top = [head && age && `Age ${age}.`, deal].filter(Boolean).join(' ');
   return [
     top && h('p', {}, top),
@@ -303,7 +304,7 @@ function drawRows() {
   const n = list.length, cap = phone() ? (S.more ?? 40) : 150;
   $('#rows').replaceChildren(h('p.count', {}, n ? `${n.toLocaleString('en-US')} player${n === 1 ? '' : 's'}${n > cap ? `, first ${cap} shown` : ''}` : 'No player matches. Clear a filter.'), ...list.slice(0, cap).map(([p, f]) => {
     const inTeam = taken.has(p.id);
-    const s = c && C.freshShown(fresh[p.id] ?? 1), age = c && C.ageOf(c, p), ps = c?.players[p.id];
+    const s = c && C.freshShown(fresh[p.id] ?? 1), age = c && C.ageText(c, p), ps = c?.players[p.id];
     return h(`button.row${inTeam ? '.taken' : ''}${c ? '.career' : ''}`, { onclick: () => choose(p) },
       h('span.who', {}, h('b', {}, p.name), h('small', {}, c ? [age ? `${age}, ` : '', h(`span.band-${s.band}`, {}, `${s.pct}%`), ` fresh, ${C.SHARP[C.sharpIdx(ps?.sharp ?? 0.8)]}`] : `${p.club}${p.age ? `, ${p.age}` : ''}`)),
       h('span.pos', {}, Object.entries(p.pos).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => k).join(' ')),
@@ -1210,29 +1211,31 @@ function seasonCard(c) {
     c.end ? summerCard(c) : nextButton(c));
 }
 const nameText = (ns) => (ns.length > 1 ? `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}` : ns[0] ?? '');
+/** A man's row on the season's and the window's cards: his name opens his card (its own open state, so the squad list
+ * below never opens the same card twice); under it what the page says of him, then the buttons. */
+function srow(c, id, sub, line, picks, own) {
+  const p = C.viewOf(D, c, id), open = S.sopen === id;
+  if (!p) return null;
+  return h(`div.srow${open ? '.open' : ''}`, {},
+    h('button.link.sname', { 'aria-expanded': String(open), onclick: () => { S.sopen = open ? null : id; render(); } }, h('b', {}, p.name), h('small', {}, sub)),
+    line && h('span.scond', {}, line),
+    picks && h('div.picks', {}, picks),
+    open && (own ? condCard(c, p) : h('div.cond', {}, card(p))));
+}
+/** A choice on those cards: saved and drawn again when fn says something changed. */
+const sbtn = (label, on, fn, title, off = false) => h(`button${on ? '.on' : ''}`, { type: 'button', 'aria-pressed': String(Boolean(on)), title, disabled: off, onclick: () => { if (fn()) { saveCareer(); render(); } } }, label);
 /** The summer's decisions (stage 3a): who retires, the contracts that run out (offer or let go), the academy's
- * youngsters (sign or send home), free agents while the squad is short, then the next season. What the coach leaves
- * open, his assistant decides when the season starts. */
+ * youngsters (sign or send home), free agents while the squad is short; then the summer's transfer window (stage 3b)
+ * and the next season. What the coach leaves open, his assistant decides when the season starts. */
 function summerCard(c) {
   const E = c.end, sh = C.shortOf(D, c);
   const open = E.deals.filter((d) => !d.pick).length + E.youth.filter((y) => !y.pick).length;
-  const save = () => { saveCareer(); render(); };
-  const kind = (p) => G.CLASS_NAME[G.classOf(p)];
-  // a man's row: his name opens his card (its own open state, so the squad list below never opens the same card twice);
-  // under it what the page says of him, then the buttons
-  const row = (id, sub, line, picks, own) => {
-    const p = C.viewOf(D, c, id), open = S.sopen === id;
-    if (!p) return null;
-    return h(`div.srow${open ? '.open' : ''}`, {},
-      h('button.link.sname', { 'aria-expanded': String(open), onclick: () => { S.sopen = open ? null : id; render(); } }, h('b', {}, p.name), h('small', {}, sub)),
-      line && h('span.scond', {}, line),
-      picks && h('div.picks', {}, picks),
-      open && (own ? condCard(c, p) : h('div.cond', {}, card(p))));
-  };
-  const btn = (label, on, fn, title) => h(`button${on ? '.on' : ''}`, { type: 'button', 'aria-pressed': String(Boolean(on)), title, onclick: () => { if (fn()) save(); } }, label);
-  const age1 = (p) => { const a = C.ageOf(c, p); return a == null ? '' : `, ${a + 1} next season`; };
+  const kind = (p) => C.posName(p), row = (...a) => srow(c, ...a), btn = sbtn;
+  const age1 = (p) => `, ${C.ageText(c, p, 1)} next season`;
   const fas = E.fa.filter((f) => E.signed.includes(f.id) || C.offered(D, c, f.id, sh));
   const placeText = sh.seniors < 20 ? `only ${sh.seniors} men of 19 or over` : `short of ${nameText(sh.thin.map((k) => `${G.CLASS_NAME[k]}s`))}`;
+  // in a window free agents are on offer for any place while the squad is under MARKET_SIZE (see C.offered)
+  const few = Boolean(c.tw) && sh.size < C.MARKET_SIZE && sh.seniors >= 20;
   return h('div.summer', {},
     h('h3', {}, 'Your squad for next season'),
     h('p', {}, `As things stand: ${plural(sh.size, 'man', 'men')}, ${sh.seniors} of them 19 or over next season.${open ? ` ${plural(open, 'decision')} still open: your assistant makes ${open === 1 ? 'it' : 'them'} when you start the season.` : ''}`),
@@ -1259,17 +1262,116 @@ function summerCard(c) {
       })],
     fas.length > 0 && [
       h('h4', {}, 'Free agents'),
-      h('p.hint', {}, sh.short ? `Your squad is ${placeText}. These men's contracts ended at other clubs and they would join you; there are no fees or wages until transfers come.` : 'Men whose contracts ended at other clubs, signed while your squad was short.'),
+      h('p.hint', {}, sh.short || few ? `Your squad ${[sh.short && `is ${placeText}`, few && `has ${sh.size} men`].filter(Boolean).join(' and ')}. These men's contracts ended at other clubs and they would join you on a free transfer.` : 'Men whose contracts ended at other clubs, signed while your squad was short.'),
       fas.map((f) => {
         const p = D.byId.get(f.id), on = E.signed.includes(f.id);
         if (!p) return null;
         return row(f.id, `${kind(p)}${age1(p)}, from ${f.from}`, `Level ${lv(C.levelOf(D, c, f.id))}; he would sign for ${plural(f.len, 'season')}.`, [on ? btn('Signed: undo', true, () => C.sign(D, c, f.id, false)) : btn('Sign him', false, () => C.sign(D, c, f.id))], false);
       })],
-    h('p.hint', {}, 'No club goes down or comes up: the game has no second tiers yet. The other clubs do their business over the summer, and their men age as yours do.'),
+    c.tw && [h('h3', {}, `The ${C.windowName(c)} transfer window`), windowCard(c)],
+    h('p.hint', {}, 'No club goes down or comes up: the game has no second tiers yet. The other clubs buy and sell real players over the summer too, bring on their own youngsters, and their men age as yours do.'),
     nextButton(c));
 }
+// ---------- the transfer windows (stage 3b) ----------
+const PLACES = ['gk', 'cb', 'fb', 'cm', 'w', 'f'];
+/** The window's business (stage 3b), in the summer on the season-end screen and in January in its own card: the budget,
+ * the coach's requests and the director's names, the offers for his men, the summer's loans and the men out on loan.
+ * Every answer comes with its causes; what the coach leaves open, the director decides as the window closes. */
+function windowCard(c) {
+  const T = c.tw;
+  if (!T) return [];
+  const mid = T.kind === 'mid', m = C.moneyOf(D, c), left = C.budgetLeft(T), next = mid ? '' : ' next season', moved = T.spent > 0 || T.income > 0;
+  const nm = (id) => D.byId.get(Number(id))?.name ?? '', row = (...a) => srow(c, ...a), ageOf = (p) => `${C.ageText(c, p, mid ? 0 : 1)}${next}`;
+  const lgAt = (club) => { const l = D.club.get(club)?.league; return l && l !== c.league ? ` (${lgShort(l)})` : ''; };
+  const R = (S.req ??= { cls: 'cm', prof: M.PROFILES.cm[0][0], age: 'any', pri: 'medium' });
+  if (!M.PROFILES[R.cls].some((x) => x[0] === R.prof)) R.prof = M.PROFILES[R.cls][0][0];
+  // a name the director brings: the scouts' band and how he plays, his season and contract, the price and wages, and
+  // whether he would come and why; a no is final for the window
+  const nameRow = (r, k, id) => {
+    const x = C.prospect(D, c, id), no = T.no[id];
+    if (!x) return null;
+    // what draws him, then his doubts after a though (signName words it the same way)
+    const pro = x.come.pro.join('; '), con = x.come.con.join('; '), why = pro && con ? `${pro}, though ${con}` : pro || con;
+    const line = [
+      `The scouts put him at ${x.band[0]} to ${x.band[1]}${x.plays.length ? `: ${x.plays.join(', ')}` : ''}. ${cap(x.last)}; ${x.contract}. `,
+      'Price: ', h('b', {}, x.price), `. ${x.wage === 'top' ? (no ? 'He wants top wages. ' : '') : 'His wages fit your band. '}`,
+      no ? h('b', {}, no) : ['Would he come? ', h('b', {}, cap(x.come.word)), why ? `: ${why}.` : '.'],
+    ];
+    const picks = [
+      !no && sbtn('Sign him', false, () => { const res = C.signName(D, c, k, id); toast(res.ok ? `${x.name} signs for you.` : res.why); return true; }),
+      sbtn('Another name', false, () => C.anotherName(D, c, k, id) || (toast('The director has no other name for this request.'), false)),
+    ];
+    return row(id, `${x.pos}, ${x.age}${next}, ${x.club}${lgAt(x.club)}`, line, picks, false);
+  };
+  const reqBlock = (r, k) => {
+    const P = M.PROFILES[r.cls].find((x) => x[0] === r.prof);
+    const head = h('p.reqhead', {}, h('b', {}, `${cap(G.CLASS_NAME[r.cls])}: `), `${P ? P[1] : ''}, ${C.REQ.ages[r.age][2]}, ${C.REQ.pri[r.pri].name} priority.`);
+    if (r.done != null) { const p = D.byId.get(r.done); return h('div.req', {}, head, p && row(r.done, `${C.posName(p)}, ${ageOf(p)}, signed`, r.why[r.done], null, true)); }
+    return h('div.req', {}, head,
+      r.names.length ? r.names.map((id) => nameRow(r, k, id)) : h('p.hint', {}, 'The director has no one: nobody of that place and age who would come has a fee inside this priority\'s share of the budget. Take the request back and ask for a wider age or a higher priority.'),
+      h('div.picks', {}, sbtn('Take the request back', false, () => C.cancelRequest(c, k))));
+  };
+  // an offer for one of the coach's men, with the director's view; keeping a man he would sell takes a call
+  const bidRow = (b) => {
+    const p = D.byId.get(b.id), calls = C.KEEPS - T.keeps;
+    if (!p) return null;
+    if (b.done) return h('p.done', {}, b.pick === 'sell' ? `${p.name} joined ${b.club} for ${M.euros(b.fee)}.` : `${p.name} stays: ${b.club}'s offer was turned down${b.wants ? `. He wanted the move (${b.wants}) and trusts you less for it` : ''}.`);
+    // the price the director puts on him: his worth, less in the last seasons of his deal (market.js leftShare) and for a man
+    // outside the eleven and the rotation, more for a key man (PREMIUM): the fee is weighed against that
+    const fair = b.fair ?? b.worth, r = b.fee / Math.max(1, fair), word = r < 0.7 ? 'well under his price' : r < 0.9 ? 'under his price' : r <= 1.15 ? 'about his price' : r <= 1.4 ? 'over his price' : 'well over his price';
+    const pr = M.PREMIUM[b.role] ?? 1, less = [b.left != null && M.leftShare(b.left, mid) < 1 && `with ${b.left <= 0 ? 'his deal ending this summer' : mid ? `his deal running ${plural(b.left, 'more season')} after this one` : `${plural(b.left, 'season')} left on his deal`}`, pr < 1 && `as a ${C.ROLES[b.role].name} here`].filter(Boolean);
+    const price = M.euros(fair) === M.euros(b.worth) ? `The director prices him at his worth, ${M.euros(fair)}.` : `The director prices him at ${M.euros(fair)}: worth ${M.euros(b.worth)}${less.length ? `, less ${less.join(' and ')}` : ''}${pr > 1 ? `, more as a ${C.ROLES[b.role].name} here` : ''}.`;
+    const line = [`${b.club}${lgAt(b.club)} offer `, h('b', {}, M.euros(b.fee)), `, ${word}. ${price} The director would ${b.dir === 'sell' ? 'sell' : 'keep him'}: ${b.why}.${b.wants ? ` He wants the move: ${b.wants}.` : ''}`];
+    const picks = [
+      sbtn('Let him go', false, () => { const ok = C.answerBid(D, c, b.id, 'sell'); if (ok) toast(`${p.name} joins ${b.club}.`); return ok; }),
+      b.dir === 'sell' ? sbtn(calls > 0 ? `Keep him (${plural(calls, 'call')} left)` : 'No calls left to keep him', false, () => C.answerBid(D, c, b.id, 'keep'), 'Keeping a man the director would sell uses one of your calls this window', calls <= 0)
+        : sbtn('Turn it down', false, () => C.answerBid(D, c, b.id, 'keep')),
+    ];
+    return row(b.id, `${C.posName(p)}, ${ageOf(p)}, ${C.ROLES[b.role]?.name ?? 'squad player'}`, line, picks, true);
+  };
+  // a loan the director suggests (the summer only): it goes when the season starts unless the coach keeps him
+  const loanRow = (L) => {
+    const p = D.byId.get(L.id), go = L.pick !== 'keep';
+    if (!p) return null;
+    return row(L.id, `${C.posName(p)}, ${ageOf(p)}`, `To ${L.club}${lgAt(L.club)}, a weaker club where he would play about ${L.min.toLocaleString('en-US')} league minutes next season, and be back in the summer.`,
+      [sbtn(go ? 'Going on loan' : 'Loan him', go, () => C.loanPick(D, c, L.id, 'loan')), sbtn(go ? 'Keep him here' : 'Staying here', !go, () => C.loanPick(D, c, L.id, 'keep'))], true);
+  };
+  const asks = Object.entries(c.players).filter(([id, ps]) => ps.ask === T.key && !T.bids.some((b) => b.id === Number(id))).map(([id]) => nm(id));
+  const loans = Object.entries(c.loans ?? {}), io = [T.signed.length && `signed ${T.signed.map((x) => `${nm(x.id)} (${x.free ? 'free' : M.euros(x.fee)})`).join(', ')}`, T.sold.length && `sold ${T.sold.map((x) => `${nm(x.id)} to ${x.club} (${M.euros(x.fee)})`).join(', ')}`].filter(Boolean);
+  return [
+    h('p', {}, `${mid ? '' : 'Open until the season starts. '}Your budget, ${m.word}: `, h('b', {}, moved ? `${M.euros(left)} left` : M.euros(left)), moved ? ` of ${M.euros(T.budget + T.income)}${T.income ? `, ${M.euros(T.income)} of it from sales` : ''}` : '', `. What is not spent does not carry over; wages come in bands, and each name says whether his wages fit yours.`),
+    io.length > 0 && h('p', {}, h('b', {}, 'Your business so far: '), `${io.join('; ')}.`),
+    h('h4', {}, 'Ask the director for players'),
+    h('p.hint', {}, `Up to ${C.REQ.most} requests a window. Say the place, how he should play, his age and how much it matters: the director comes back with real players he can get whose fees fit the budget (${Object.values(C.REQ.pri).map((x) => `${x.name} priority ${x.n} names and up to ${Math.round(100 * x.w)}% of what is left`).join('; ')}). Sign one or ask for another name; a no is final for the window.`),
+    T.reqs.length < C.REQ.most ? h('div.reqform', {},
+      h('label', {}, h('small', {}, 'Place'), select(PLACES.map((k) => [k, cap(G.CLASS_NAME[k])]), R.cls, (v) => { R.cls = v; R.prof = M.PROFILES[v][0][0]; render(); })),
+      h('label', {}, h('small', {}, 'How he plays'), select(M.PROFILES[R.cls].map(([k, w]) => [k, cap(w)]), R.prof, (v) => { R.prof = v; })),
+      h('label', {}, h('small', {}, 'Age'), select(Object.entries(C.REQ.ages).map(([k, x]) => [k, cap(x[2])]), R.age, (v) => { R.age = v; })),
+      h('label', {}, h('small', {}, 'Priority'), select(Object.entries(C.REQ.pri).map(([k, x]) => [k, cap(x.name)]), R.pri, (v) => { R.pri = v; })),
+      h('button.go', { type: 'button', onclick: () => { const r = C.fileRequest(D, c, R); if (!r) return toast('The director cannot take a request now.'); toast(r.names.length ? `The director brings ${plural(r.names.length, 'name')}.` : 'The director has no one who fits.'); saveCareer(); render(); } }, 'Ask the director'))
+      : h('p.hint', {}, `You have made your ${C.REQ.most} requests this window.`),
+    T.reqs.map(reqBlock),
+    T.bids.length > 0 && [
+      h('h4', {}, 'Offers for your players'),
+      h('p.hint', {}, `Each offer comes with the director's view; what you leave open, he decides his way when the window closes. You can keep a man he would sell ${plural(C.KEEPS, 'time')} a window (${C.KEEPS - T.keeps} left), and a man kept from a move he wanted trusts you less.`),
+      T.bids.map(bidRow)],
+    asks.length > 0 && h('p.hint', {}, `${nameText(asks)} ${asks.length === 1 ? 'has' : 'have'} asked to leave, but no club bid for ${asks.length === 1 ? 'him' : 'them'} this window.`),
+    T.loans.length > 0 && [
+      h('h4', {}, 'Loans'),
+      h('p.hint', {}, 'The director would lend these youngsters to a weaker club abroad for next season, where they would play more: they come back in the summer, changed by those minutes. They go when the season starts unless you keep them.'),
+      T.loans.map(loanRow)],
+    loans.length > 0 && [h('h4', {}, 'Out on loan'), h('ul.loans', {}, loans.map(([id, L]) => h('li', {}, h('b', {}, nm(id)), ` at ${L.club}${lgAt(L.club)} ${L.s === c.idx ? 'this' : 'next'} season, back in the summer.`)))],
+  ];
+}
+/** January's window (or July's in a calendar-year league) above the week's squad: a line that opens the card. */
+function januaryCard(c) {
+  const T = c.tw, bids = T.bids.filter((b) => !b.done).length;
+  return h('section.side.window', {}, h('details', { open: Boolean(S.winOpen), ontoggle: (e) => { S.winOpen = e.target.open; } },
+    h('summary', {}, h('b', {}, `The ${C.windowName(c)} transfer window`), ` ${c.day < C.midWindow(c).open ? `opens ${C.dateText(C.midWindow(c).open)} and runs` : 'is open'} until ${C.dateText(T.close)}: ${M.euros(C.budgetLeft(T))} to spend${bids ? `, ${plural(bids, 'offer')} for your men` : ''}.`),
+    h('div.summer', {}, windowCard(c))));
+}
 /** Starts the next season: what the coach left open in the summer his assistant decides now. */
-const nextButton = (c) => h('div.bar.wrap', {}, h('button.go', { onclick: () => { C.nextSeason(D, c); Object.assign(S, { opp: null, match: null, matchFid: null, after: null, open: null, sopen: null }); saveCareer(); drawRecord(); render(); scrollTo(0, 0); } }, 'Start the next season'));
+const nextButton = (c) => h('div.bar.wrap', {}, h('button.go', { onclick: () => { C.nextSeason(D, c); Object.assign(S, { opp: null, match: null, matchFid: null, after: null, open: null, sopen: null, winOpen: null }); saveCareer(); drawRecord(); render(); scrollTo(0, 0); } }, 'Start the next season'));
 function squadList(c) {
   const f = C.forecast(D, c), plan = c.phase === 'plan', rest = new Set(c.rest.map(Number));
   const labels = T.labels(D, c.team.formation), xi = labels.map((l) => c.team.slots[l]), bench = c.team.bench.filter(Boolean);
@@ -1302,7 +1404,9 @@ function inboxList(c) {
   const list = S.inboxAll ? c.inbox : c.inbox.slice(0, 8);
   return h('section.side.inbox', {},
     h('h3.first', {}, 'Inbox'),
-    h('ul.mail', {}, list.map((e) => h('li', {}, h('small', {}, C.dateText(e.day)), h('b', {}, e.text), e.why && h('span', {}, e.why)))),
+    // the mid-season window's news opens its card while it is open
+    h('ul.mail', {}, list.map((e) => h('li', {}, h('small', {}, C.dateText(e.day)), h('b', {}, e.text), e.why && h('span', {}, e.why),
+      e.tw && c.tw?.key === e.tw && c.tw.kind === 'mid' && !c.live && h('button.link.inline', { type: 'button', onclick: () => { S.winOpen = true; render(); $('.window')?.scrollIntoView({ block: 'start' }); } }, 'Open the window')))),
     c.inbox.length > 8 && h('button', { onclick: () => { S.inboxAll = !S.inboxAll; render(); } }, S.inboxAll ? 'Show fewer' : `Show all ${c.inbox.length}`));
 }
 function tableView(c) {
@@ -1324,7 +1428,9 @@ function viewClub() {
     h('p.hint', {}, 'How settled your eleven are in your game: ', h(`b.g${g}`, {}, `${g}, ${C.GRADE[g]}`), '.'));
   if (c.phase === 'sacked') return main.replaceChildren(h('div.club', {}, h('div.col.wide', {}, head, sackedCard(c)), h('div.col', {}, inboxList(c), tableView(c)))), scrollTo(0, y);
   const top = c.phase === 'season-end' ? seasonCard(c) : c.phase === 'plan' ? planWeek(c, nf) : matchDay(c, nf);
-  main.replaceChildren(h('div.club', {}, h('div.col.wide', {}, head, top, injuryList(c), squadList(c)), h('div.col', {}, c.phase !== 'season-end' && boardCard(c), inboxList(c), tableView(c))));
+  // January's window (stage 3b) under the week, between matches
+  const win = c.tw?.kind === 'mid' && c.phase !== 'season-end' && !c.live && januaryCard(c);
+  main.replaceChildren(h('div.club', {}, h('div.col.wide', {}, head, top, win, injuryList(c), squadList(c)), h('div.col', {}, c.phase !== 'season-end' && boardCard(c), inboxList(c), tableView(c))));
   scrollTo(0, y);
 }
 function viewSaves() {
