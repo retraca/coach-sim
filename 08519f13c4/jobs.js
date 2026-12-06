@@ -4,10 +4,12 @@
 // ~/coach-sim-work/s3c/scripts/coaches.py) and the published studies in ~/coach-sim-work/s3c/research/jobs-shootouts.md.
 // (P) published or measured at source, (F) fitted on careercheck's automatic careers, (E) our estimate.
 
-/** A sacked coach's chance of an offer in a week, before his record moves it (F: 0.016 puts 42% back in a job within a
- * year and 60-64% within two, 52 and 26 careers of 10 seasons on fast-forward, against 42% and 60% measured for mid-season leavers who reappear in the dump's top flights, P; Bridgewater's average
- * wait of 1.5 years, P, is for all four English divisions). Moved by his record: REC per point of `record`. */
-export const WEEK = 0.016;
+/** A sacked coach's chance of an offer in a week, before his record moves it (F: 0.022 puts 41% back in a job within a
+ * year and 63% within two, 104 careers of 10 seasons on fast-forward, four sets of 26 seeds, v1.1; against 42% and 60%
+ * measured for mid-season leavers who reappear in the dump's top flights, P; Bridgewater's average wait of 1.5 years, P,
+ * is for all four English divisions. The 0.016 fitted in stage 3c had slipped to 34% and 53% as the seasons around it
+ * changed). Moved by his record: REC per point of `record`. */
+export const WEEK = 0.022;
 /** Offers when a season ends, for a coach in a job (F: 0.22 gives 0.21-0.24 offers a season's end and 0.083-0.095
  * moves with the assistant taking any better club; the dump's summer moves straight to another top-flight club are
  * 0.078 a club-season, P, a floor since moves to leagues outside the dump are missed; 74% of quits fall in the

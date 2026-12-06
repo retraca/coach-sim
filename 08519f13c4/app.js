@@ -583,11 +583,13 @@ function viewTactics() {
   wb.paint();
   main.querySelectorAll('.talk .chips').forEach(fade);
   fitBoard = () => {
-    // the whole board, keeper included, above the Kick off bar: its height from where it starts on this screen (5 Dec QA)
+    // the whole board, keeper included, and its key above the Kick off bar: its height from where it starts on this
+    // screen (5 Dec QA; v1 QA: at 1280x800 the bar covered the key)
     const n = wb.node;
     if (!n.isConnected || matchMedia('(max-width: 860px)').matches) return;
     const top = n.getBoundingClientRect().top + scrollY, bar = document.querySelector('.kickbar')?.offsetHeight ?? 60;
-    n.style.setProperty('--wbh', `${Math.max(300, innerHeight - top - bar - 16)}px`);
+    const key = n.querySelector('.key'), under = key ? key.offsetHeight + parseFloat(getComputedStyle(key).marginTop) : 0;
+    n.style.setProperty('--wbh', `${Math.max(300, innerHeight - top - bar - 16 - under)}px`);
   };
   fitBoard();
 }
@@ -960,11 +962,16 @@ function changeView() {
     h('div.duties', {}, men.map(([k, p]) => h('label.duty', {}, h('span.lab', {}, reshaped ? '' : L[k]), h('b', {}, p.name),
       select([['', 'His own game'], ...(reshaped ? Object.entries(T.INSTR).map(([v, x]) => [v, x[0]]) : T.instrFor(D, m.you.formation, L[k])), { group: 'Man-mark', items: markOptions(opp) }], t.instr[k] || '', (v, ) => { done(m.setInstr(k, v, `${p.name}: ${v ? (v.startsWith('mark:') ? `mark ${m.nameAt((1 - m.mine) * 11 + Number(v.slice(5)))}` : T.INSTR[v][0].toLowerCase()) : 'own game'}`), `Told ${p.name}`); }))))];
 }
-/** What you asked, what was measured. */
+/** What you asked, what was measured: when you changed the plan, each plan over its own minutes. */
 function reportView(from = 0, tick = undefined) {
-  const rows = S.match.didTheyDoIt(tick, from);
-  if (!rows.length) return h('p.hint', {}, 'You asked nothing: they played their own game.');
-  return h('div.didrows', {}, rows.map((r) => h(`div.did.${r.done === null ? 'na' : r.done ? 'yes' : 'no'}`, {}, h('b', {}, r.done === null ? '-' : r.done ? 'Yes' : 'No'), h('span', {}, h('strong', {}, `${r.ask.ask}: ${r.said}. `), r.text, r.done === null ? '' : '.'))));
+  const m = S.match, parts = m.didTheyDoIt(tick, from);
+  const rows = (rs) => (rs.length ? h('div.didrows', {}, rs.map((r) => h(`div.did.${r.done === null ? 'na' : r.done ? 'yes' : 'no'}`, {}, h('b', {}, r.done === null ? '-' : r.done ? 'Yes' : 'No'), h('span', {}, h('strong', {}, `${r.ask.ask}: ${r.said}. `), r.text, r.done === null ? '' : '.')))) : h('p.hint', {}, 'You asked nothing: they played their own game.'));
+  if (parts.length < 2) return rows(parts[0].rows);
+  // the minutes: a change at half-time reads so, the last part runs to full time (ticks: 30 a second)
+  const at = (t, end) => (t <= 0 ? 'Kick-off' : end && t >= m.meta.ticks - 1 ? 'full time' : Math.abs(t - m.meta.half_tick) <= 60 ? 'half-time' : `${m.minute(t)}'`);
+  const name = (p) => { const n = T.planName(p); return n ? planLabel(n) : p.some(Boolean) ? 'your own asks' : 'their own game'; };
+  // a plan in place under 10 minutes (18,000 ticks) gets one line: its rows would all be too few minutes to tell
+  return parts.map((p) => [h('h4.span', {}, `${at(p.from)} to ${at(p.to, true)}: ${name(p.plan)}`), p.to - p.from < 18000 && p.rows.length ? h('p.hint', {}, 'Too few minutes to tell.') : rows(p.rows)]);
 }
 async function skip() {
   const m = S.match, M = S.mode;
@@ -1463,8 +1470,12 @@ function tableView(c) {
   // after extra time the score is the 120 minutes'
   const res = (f) => h(`div.res${f.h === me || f.a === me ? '.me' : ''}`, {}, h('span', {}, f.h), h('b', {}, `${f.s[0] + (f.et?.[0] ?? 0)}-${f.s[1] + (f.et?.[1] ?? 0)}${f.et ? ' aet' : ''}${f.pen ? ` (${f.pen[0]}-${f.pen[1]} pens)` : ''}`), h('span', {}, f.a));
   const split = TB.length > 1 && base.length === TB.reduce((n, t) => n + t.rows.length, 0);
+  // out of work, this is the season he left: it plays on to its end, then stays (v1 QA: after 156 weeks out the page
+  // still read "2027/28" as if it were now)
+  const left = c.phase === 'sacked', over = left && S0.fixtures.every((f) => f.s || f.cup != null);
   return h('section.side.league', {},
-    h('h3.first', {}, `${lgShort(c.league)}, ${S0.label}`),
+    h('h3.first', {}, `${lgShort(c.league)}, ${S0.label}${over ? ', final table' : ''}`),
+    left && h('p.hint', {}, over ? 'The season you left, played to its end.' : 'The season you left. It plays on without you.'),
     S0.note && h('p.hint', {}, S0.note),
     TB.map((t) => [t.name && h('h3.group', {}, t.name), one(t.rows, split)]),
     r >= 0 && h('details.round', {}, h('summary', {}, `Latest results, ${C.dateText(S0.rounds[r].day).replace(/^\w+ /, '')}`), last.map(res)),

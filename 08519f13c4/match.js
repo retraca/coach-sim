@@ -141,10 +141,33 @@ export class Match {
       if (c.do.startsWith('shape:')) { this.tactics.formation = c.do.slice(6); await this.order(this.mine, [{ SetFormation: FORMATIONS.indexOf(c.do.slice(6)) }], tick, `Your plan B: ${c.do.slice(6)}`); } else await this.setAsks(planOf(c.do), `plan B: ${c.do.toLowerCase()}`, tick);
     }
   }
-  /** Your asks against what was measured, up to a tick: the half-time and full-time report. */
+  /** Your plans over the match: [{at, plan}] from kick-off, a new one at each tick your asks changed (plan B's cards
+   * and half-time talks included); a change that put the plan back as it was is no change. */
+  planSpans() {
+    const all = [{ at: 0, plan: [...this.you.plan] }];
+    for (const o of this.orders) {
+      if (o.team !== this.mine || !o.kind.SetAsk) continue;
+      if (all.at(-1).at !== o.tick) all.push({ at: o.tick, plan: [...all.at(-1).plan] });
+      all.at(-1).plan[o.kind.SetAsk[0]] = o.kind.SetAsk[1];
+    }
+    const out = [];
+    for (const s of all) if (!out.length || s.plan.some((v, k) => (v || 0) !== (out.at(-1).plan[k] || 0))) out.push(s);
+    return out;
+  }
+  /** Your asks against what was measured, from `from` up to a tick, each plan over its own minutes (the v1 report judged
+   * the plan in place at the end over the whole match): [{from, to, plan, rows}]. A plan in place under 3 minutes there
+   * is left out. The half-time and full-time report. */
   didTheyDoIt(tick = this.tick, from = 0) {
-    const m = measure({ meta: this.meta, frames: this.frames }, this.mine, this.roles, from, tick, this.tactics.plan[askOf('free').k]);
-    return report(this.tactics.plan, m, (n) => this.nameOfTheirs(n));
+    const P = this.planSpans(), out = [];
+    const part = (a, b, plan) => {
+      const m = measure({ meta: this.meta, frames: this.frames }, this.mine, this.roles, a, b, plan[askOf('free').k]);
+      return { from: a, to: b, plan, rows: report(plan, m, (n) => this.nameOfTheirs(n), Math.min(1, (b - a) / this.meta.ticks)) };
+    };
+    P.forEach((s, i) => {
+      const a = Math.max(from, s.at), b = Math.min(tick, P[i + 1]?.at ?? Infinity);
+      if (b - a >= 3 * 60 * HZ) out.push(part(a, b, s.plan));
+    });
+    return out.length ? out : [part(from, tick, P.filter((s) => s.at <= tick).at(-1).plan)];
   }
   setFormation(f) {
     this.tactics.formation = f;

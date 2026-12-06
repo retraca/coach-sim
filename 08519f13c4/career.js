@@ -183,18 +183,30 @@ export const xiIds = (D, t) => labels(D, t.formation).map((l) => t.slots[l]).fil
 const knownAge = (p) => p?.age != null && p.age <= 45;
 const baseAge = (p) => (knownAge(p) ? p.age : p?.ga ?? 25);
 const devAge = (c, p) => baseAge(p) + c.idx;
-/** A guess at the age of the men the pack gives none (or an impossible one) for: 1,200 of its 13,354, a third of the
- * Argentine, Japanese and Saudi leagues' men (P, s3b agecheck.py). The middle known age of men of his league and kind
- * within three level points (five of them at least), else of his kind in every league (E). Until stage 3b they all
- * developed, aged and retired as men of 25. */
+/** A guess at the age of the men the pack gives none (or an impossible one) for: 2,525 of its 13,354, nearly all
+ * (2,516) men with no market value on record, whose level is an estimate too (lvEst; a third of the Argentine, Japanese
+ * and Saudi leagues' men). Such a man is guessed from the 1,018 others with no value on record whose age is known: the
+ * middle age of those of his league and kind (five at least), else of his kind in every league (P, the pack: their
+ * middle age is 23, 19 in Serie A, 21 in the Bundesliga, 29 in the Saudi league; the men with minutes 26). Any other
+ * man from the men of his league and kind within three level points (five at least), else of his kind in every league
+ * (E). Until v1.1 they were all guessed by level, which made a boy on the books "about 26". */
 export function guessAges(D) {
   return cached(D, 'ages', () => {
-    const by = {}, all = {}, med = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-    for (const p of D.players) if (knownAge(p)) { const k = G.classOf(p); (by[`${p.league}:${k}`] ??= []).push(p); (all[k] ??= []).push(p.age); }
+    const by = {}, all = {}, eby = {}, eall = {}, med = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+    for (const p of D.players) if (knownAge(p)) {
+      const k = G.classOf(p);
+      (by[`${p.league}:${k}`] ??= []).push(p);
+      (all[k] ??= []).push(p.age);
+      if (p.lvEst) { (eby[`${p.league}:${k}`] ??= []).push(p.age); (eall[k] ??= []).push(p.age); }
+    }
     let n = 0;
     for (const p of D.players) if (!knownAge(p) && !p.made) {
-      const k = G.classOf(p), near = (by[`${p.league}:${k}`] ?? []).filter((q) => Math.abs(q.level - p.level) <= 0.03).map((q) => q.age);
-      p.ga = near.length >= 5 ? med(near) : all[k]?.length ? med(all[k]) : 25;
+      const k = G.classOf(p), e = eby[`${p.league}:${k}`] ?? [];
+      if (p.lvEst) p.ga = e.length >= 5 ? med(e) : eall[k]?.length ? med(eall[k]) : 23;
+      else {
+        const near = (by[`${p.league}:${k}`] ?? []).filter((q) => Math.abs(q.level - p.level) <= 0.03).map((q) => q.age);
+        p.ga = near.length >= 5 ? med(near) : all[k]?.length ? med(all[k]) : 25;
+      }
       n++;
     }
     return n;
@@ -1864,6 +1876,7 @@ function closeWindow(D, c) {
     else if (b.wants) shift(c, b.id, -0.05, `the club turned down ${b.club}'s offer for him, a move he wanted`);
   }
   if (T.kind === 'summer') for (const L of T.loans) if (L.pick !== 'keep' && c.players[L.id]) lend(c, L);
+  directorFills(D, c);
   c.tw = null;
   if (T.kind === 'mid') {
     c.twDone = c.idx;
@@ -1872,6 +1885,26 @@ function closeWindow(D, c) {
     event(c, `The ${windowName(c, 'mid')} window ${T.close != null && c.day < T.close ? `closes ${dateText(T.close)}, before your next match` : 'has closed'}.`, io.length ? `${cap(io.join('; '))}.` : 'No business for you this time.');
   }
   return T;
+}
+/** The director's own business as a window closes (E): a place the window's sales left short of men at the level of
+ * your eleven (fewer within three points of it than start there in the usual shapes), and that you did not ask for, he
+ * fills himself, as the automatic coach does: of the men likelier to come than not, the one nearest the level the
+ * club's money pays for, within what is left of the budget, six tries at most. A director replaces the men he sells
+ * (v1 QA: Chelsea sold 7 men, João Pedro for EUR 135M, after one request, and free agents filled the gaps). */
+function directorFills(D, c) {
+  const T = c.tw;
+  if (!T?.sold.length) return;
+  const our = xiNow(D, c, c.team), base = clubsAll(D).by.get(c.club)?.xi ?? our, by = {};
+  for (const id of nextSquad(D, c)) (by[G.classOf(who(D, id))] ??= []).push(levelAt(D, c, id));
+  const asked = new Set(T.reqs.map((r) => r.cls)), sold = new Set(T.sold.map((x) => G.classOf(who(D, x.id))));
+  for (const cls of Object.keys(START)) {
+    if (!sold.has(cls) || asked.has(cls) || (by[cls] ?? []).filter((l) => l >= our - 0.03).length >= START[cls]) continue;
+    const r = { cls, prof: null, age: 'any', pri: 'high', names: [], pool: [], out: [], pass: 0, no: {}, why: {}, done: null, director: true };
+    r.pool = candidates(D, c, r, T.reqs.length);
+    const k = T.reqs.push(r) - 1, ok = r.pool.filter((x) => (prospect(D, c, x)?.come.P ?? 0) >= 0.5);
+    ok.sort((x, y) => Math.abs(levelAt(D, c, x) - base) - Math.abs(levelAt(D, c, y) - base));
+    for (const id of ok.slice(0, 6)) { r.names = [id]; if (signName(D, c, k, id).ok) break; }
+  }
 }
 /** The men who leave when the window closes as things stand: loans not called off, sales the director will make. */
 export const leavingNow = (c) => [...(c.tw?.loans ?? []).filter((L) => L.pick !== 'keep').map((L) => L.id), ...(c.tw?.bids ?? []).filter((b) => !b.done && b.dir === 'sell').map((b) => b.id)];
@@ -1883,7 +1916,9 @@ function asksToLeave(D, c) {
   const R = roles(D, c), n = ourPlayed(c), T = c.tw, mid = T.kind === 'mid', ret = new Set((c.end?.ret ?? []).map((r) => r.id));
   for (const [id, ps] of Object.entries(c.players)) {
     const role = R[id], was = ps.ask;
-    if (!role || role === 'backup' || ps.j > c.idx || ret.has(Number(id)) || ps.until == null || ps.until < c.idx + (mid ? 0 : 1)) { ps.ask = null; continue; }
+    // a man signed in this season's January window gives it until the next season before he asks (E: as bidsFor)
+    const jan = !mid && ps.from != null && ps.j === c.idx;
+    if (!role || role === 'backup' || jan || ps.j > c.idx || ret.has(Number(id)) || ps.until == null || ps.until < c.idx + (mid ? 0 : 1)) { ps.ask = null; continue; }
     const k = fitPlayed(c, ps);
     ps.ask = ps.trust < 0.4 && k >= 5 && fitShare(c, ps) / ROLES[role].share < 0.6 ? T.key : null;
     if (ps.ask && !was) event(c, `${who(D, id).name} asks to leave.`, `Trust in you: ${trustWord(ps.trust)}; ${num(ps.min)} minutes ${k < n ? `in the ${k} matches he was fit for` : 'this season'}, where a ${ROLES[role].name} ${ROLES[role].says}. Clubs are likelier to bid for him, and the director takes a fair offer.`);
@@ -1909,7 +1944,11 @@ function bidsFor(D, c) {
     if (!p || ret.has(k) || ps.j > c.idx || ps.until == null || ps.until < c.idx + (mid ? 0 : 1) || (ps.inj && ps.inj.until > c.day + 60)) continue;
     const age = ageAt(c, p), lv = levelAt(D, c, k), role = R[id] ?? 'squad';
     const spare = (role === 'squad' || role === 'backup') && age >= 24;
-    const P = 0.15 * (age >= 21 && age <= 28 ? 1.5 : age >= 31 ? 0.5 : 1) * (lv > our ? 1.3 : lv < our - 0.05 ? 0.6 : 1) * (ps.ask ? 2.5 : spare ? 2 : 1) * (mid ? 0.3 : 1);
+    // a man signed in this season's January window (E): clubs bid for him a third as often that summer and the director
+    // keeps him, as the club bought him to play (v1 QA: Singo, bought for EUR 13M in January with his deal running out,
+    // went for EUR 35M that summer)
+    const jan = !mid && ps.from != null && ps.j === c.idx;
+    const P = 0.15 * (age >= 21 && age <= 28 ? 1.5 : age >= 31 ? 0.5 : 1) * (lv > our ? 1.3 : lv < our - 0.05 ? 0.6 : 1) * (ps.ask ? 2.5 : spare ? 2 : 1) * (mid ? 0.3 : 1) * (jan ? 1 / 3 : 1);
     if (dice(c, `bid:${T.key}:${k}`) >= P) continue;
     const worth = worthOf(D, c, k), fair = worth * M.leftShare(ps.until - c.idx, mid) * M.PREMIUM[role], fee = Math.round(fair * (0.85 + 0.55 * dice(c, `bidfee:${T.key}:${k}`)));
     const mine = homes[p.nat], can = all.filter((x) => (x.near || age >= 29 || mine?.has(x.league)) && (lv < our || x.W >= 0.7 * W) && Math.abs(x.lv - lv) <= 0.03 && fee <= M.BUDGET[T.kind] * x.W), home = can.filter((x) => x.home), away = can.filter((x) => !x.home);
@@ -1918,6 +1957,7 @@ function bidsFor(D, c) {
     const b = from[Math.floor(dice(c, `bidder:${T.key}:${k}`) * from.length)], got = role === 'backup' ? 1 : fitShare(c, ps) / ROLES[role].share;
     const wants = b.lv > our + 0.01 ? `${b.name} are a step up` : got < 0.7 ? 'he is not playing enough here' : b.W > 1.5 * W ? `${b.name} can pay him more` : null;
     const [dir, why] = mid && role === 'key' && !ps.ask ? ['keep', 'he is in your eleven and the season is on']
+      : jan && !ps.ask && fee < 1.5 * worth ? ['keep', 'he only joined in January: the club bought him to play']
       : role !== 'key' && role !== 'rotation' && fee >= 0.9 * fair ? ['sell', `he is a ${ROLES[role].name} here and the fee is fair`]
       : fee >= 1.5 * worth ? ['sell', 'the fee is well above his worth, too good to turn down']
         : ps.ask && fee >= 0.8 * fair ? ['sell', `he asked to leave and the fee ${fee >= fair ? 'meets' : 'is near'} his price`]
@@ -2139,10 +2179,11 @@ export function signName(D, c, k, id) {
   T.signed.push({ id: n, club: d.club, fee: d.fee, free: d.free });
   r.done = n;
   const seller = d.free ? `he was out of contract at ${d.club}` : `${d.club} sold: he was ${SELLER[d.role]} with ${d.left > 0 ? `${plural(d.left, 'season')} left` : 'his deal running out'}, and ${M.euros(d.fee)} is ${M.priceWord(d.fee, d.worth)}`;
-  const why = `Signs ${mid ? `for the rest of this season and ${plural(len, 'more season')}` : `for ${plural(len, 'season')}`}. ${cap([seller, ...come.pro.filter((x) => !(d.free && x.includes('out of contract')))].join('; '))}${come.con.length ? `, though ${come.con.join(' and ')}` : ''}. ${M.euros(budgetLeft(T))} of your budget left.`;
+  const lead = r.director ? `After the window's sales you were short of a ${G.CLASS_NAME[r.cls]} at your eleven's level, so the director filled the place himself. ` : '';
+  const why = `${lead}Signs ${mid ? `for the rest of this season and ${plural(len, 'more season')}` : `for ${plural(len, 'season')}`}. ${cap([seller, ...come.pro.filter((x) => !(d.free && x.includes('out of contract')))].join('; '))}${come.con.length ? `, though ${come.con.join(' and ')}` : ''}. ${M.euros(budgetLeft(T))} of your budget left.`;
   r.why[n] = why;
   if (mid) refill(D, c);
-  event(c, `${p.name} signs for you${d.free ? ' on a free transfer' : ` from ${d.club} for ${M.euros(d.fee)}`}.`, why);
+  event(c, `${r.director ? `The director signs ${p.name}` : `${p.name} signs for you`}${d.free ? ' on a free transfer' : ` from ${d.club} for ${M.euros(d.fee)}`}.`, why);
   return { ok: true, why };
 }
 /** A man the coach signs from a club of the league leaves its squad and its eleven; its manager fills the place now
@@ -2509,11 +2550,8 @@ export function nextSeason(D, c) {
   const moved = othersSummer(D, c);
   for (const id of kept) c.players[id] = newPlayer(D, id, c.day, c, { j: c.idx, until: was + G.lengthDraw(17, dice(c, `ylen:${id}`)), pm: 0 });
   for (const f of E.fa) if (E.signed.includes(f.id) && !c.players[f.id]) c.players[f.id] = newPlayer(D, f.id, c.day, c, { j: c.idx, until: was + f.len, dv: dvOf(D, c, f.id), pm: null });
-  // past 30 men the director releases the least valuable men over 21 who were here last season (E: the real clubs' used
-  // squads run 24 to 33, P)
-  const cut = Object.keys(c.players).map(Number).filter((id) => devAge(c, who(D, id)) > 21 && c.players[id].j < c.idx).sort((a, b) => worthOf(D, c, a, c.idx) - worthOf(D, c, b, c.idx)).slice(0, Math.max(0, Object.keys(c.players).length - 30));
-  for (const id of cut) { dropOurs(c, id); c.abroad[id] = ''; }
-  c.gone = [...c.gone, ...cut.map((id) => ({ id, why: 'released: the squad was over 30', name: nm(id) ?? '', s: was }))].slice(-80);
+  // past 30 men the director releases the least valuable men over 21 who were here last season
+  const cut = releaseOver30(D, c, Object.keys(c.players).map(Number).filter((id) => c.players[id].j < c.idx), was);
   // the assistant fills the places of the men who left, from the fit men, best by level now
   const before = JSON.stringify(c.team.slots), pool = squadOf(D, c).filter((p) => !c.players[p.id].inj);
   fillSlots(D, c.team, pool);
@@ -2620,6 +2658,16 @@ export function waitWeeks(D, c, n = 1) {
   }
   return k;
 }
+/** Past 30 men the director releases the least valuable of the men given who are over 21 (E: the real clubs' used
+ * squads run 24 to 33, P): at each season's start of the men who were here last season, and of a club's men when the
+ * coach takes it over for a season's start. Returns the men released. */
+function releaseOver30(D, c, ids, s) {
+  const cut = ids.filter((id) => devAge(c, who(D, id)) > 21).sort((a, b) => worthOf(D, c, a, c.idx) - worthOf(D, c, b, c.idx)).slice(0, Math.max(0, Object.keys(c.players).length - 30));
+  c.abroad ??= {};
+  for (const id of cut) { dropOurs(c, id); c.abroad[id] = ''; }
+  c.gone = [...(c.gone ?? []), ...cut.map((id) => ({ id, why: 'released: the squad was over 30', name: who(D, id)?.name ?? '', s }))].slice(-80);
+  return cut;
+}
 /** Take an offer: at a season's end the move happens when the next season starts; out of work, straight away. */
 export function takeOffer(D, c, i) {
   const o = c.offers?.[i];
@@ -2670,9 +2718,24 @@ function joinClub(D, c, o, yi0 = null) {
   c.phase = 'plan';
   // the matches before he arrived were played under the old coach
   SE.settle(S, null, ctxOf(D, c), c.now);
+  // a match within two days of his arrival is the caretaker's: he starts the day after it (v1 QA: 13 of 28 mid-season
+  // takeovers had their first match the same day, a training week of 0 days; a new coach gets a day or two, E)
+  const nx0 = SE.nextOf(S, o.club), d0 = nx0 && S.rounds[nx0.f.r].day, care = nx0 && d0 - c.day < 2 ? { f: nx0.f, gap: d0 - c.day } : null;
+  if (care) { c.day = d0 + 1; c.now = c.day * 24 + 10; SE.settle(S, null, ctxOf(D, c), c.now); }
   advance(D, c);
   const going = SE.over(S) ? 0 : S.fixtures.some((f) => f.s && (f.h === o.club || f.a === o.club));
+  // taking over for a season's start, his squad is kept to 30 as it is at each season's start (v1 QA: a summer move to
+  // Atalanta brought the pack's 35); mid-season that waits for the summer
+  const cut = going ? [] : releaseOver30(D, c, Object.keys(c.players).map(Number), c.idx);
+  if (cut.length) refill(D, c);
   startWords(D, c, `You take charge of ${o.club}${going ? ' mid-season' : ''}.`);
+  // the caretaker's match, so the result already on the page is explained (v1.1)
+  if (care?.f.s) {
+    const f = care.f, home = f.h === o.club, [x, y] = home ? f.s : [f.s[1], f.s[0]];
+    event(c, `The caretaker took ${weekday(d0)}'s match: ${x > y ? 'won' : x === y ? 'drew' : 'lost'} ${x}-${y} ${home ? 'at home to' : 'away at'} ${home ? f.a : f.h}.`,
+      `${SE.whatOf(S, f)}. You arrived ${care.gap ? 'the day before it' : 'on the day of it'}, too late to prepare the side; your first day in charge is ${weekday(c.day)}.`);
+  }
+  if (cut.length) event(c, `The director releases ${plural(cut.length, 'man', 'men')} to keep your squad at 30.`, `The least valuable men over 21: ${names(D, cut)}.`);
   // arriving while the new league's mid-season window is open (or opens before his first match): it opens now
   const nx = nextFixture(c);
   if (nx) windowTick(D, c, c.day, nx);

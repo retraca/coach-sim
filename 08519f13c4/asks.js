@@ -49,22 +49,30 @@ export const answerText = (a, v, nameOf = () => 'their man') => (a.who ? (v ? `L
 
 /** The check for one answer: {key, words, unit, usual, done(value)} or null. Most teams do USUAL, teams asked for it do
  *  ASKED (askcheck.mjs, same engine). When the ask moves the number clearly (1.5 sds of one match), done is past halfway
- *  between them. When it moves it less, one match can show it was done but not that it was not. Else there is no verdict. */
-export function check(a, v) {
+ *  between them. When it moves it less, one match can show it was done but not that it was not. Else there is no verdict.
+ *  share: the part of a match measured (a plan's own minutes, the first half); a part is noisier, its sd one match's
+ *  over the square root of the share. */
+export function check(a, v, share = 1) {
   const d = Array.isArray(a.did) ? (a.did[3]?.includes(v) ?? true ? a.did : null) : a.did[v] ?? a.did.any;
   if (!d) return null;
   const [key, words, unit] = d, at = ASKED[a.id]?.[v] ?? ASKED[a.id]?.any, usual = USUAL[key];
-  const gap = at ? at[0] - usual : 0, past = (x, f) => (x - usual) / gap > f;
-  return { key, words, unit, usual, done: at && Math.abs(gap) > 1.5 * at[1] ? (x) => past(x, 0.5) : at && Math.abs(gap) > 0.6 * at[1] ? (x) => past(x, 1) || null : null };
+  const gap = at ? at[0] - usual : 0, sd = at ? at[1] / Math.sqrt(share) : 0, past = (x, f) => (x - usual) / gap > f;
+  return { key, words, unit, usual, done: at && Math.abs(gap) > 1.5 * sd ? (x) => past(x, 0.5) : at && Math.abs(gap) > 0.6 * sd ? (x) => past(x, 1) || null : null };
 }
 export const show = (v, unit) => (unit === 'pct' ? `${Math.round(100 * v)}%` : unit === 'pts' ? String(Math.round(100 * v)) : unit === 'n' ? String(Math.round(v)) : unit === 's' ? v.toFixed(1) : unit === 'num' ? v.toFixed(1) : v.toFixed(0));
 
-/** What happened to each ask you gave: {ask, said, value, done (true, false or null: it never came up)}. */
-export function report(plan, measured, nameOf) {
+// measure.js keeps these as a match's totals, not averages: over part of a match they count at their rate a match
+const TOTALS = new Set(['crosses', 'tackles', 'fouls', 'foul_break', 'corner_cross']);
+/** What happened to each ask you gave over a part of the match (share: that part of the whole, 1 at full time):
+ *  {ask, said, value, done (true, false or null: it never came up, or too little to tell)}. The text follows the
+ *  answer's full stop, so it starts with a capital. */
+export function report(plan, measured, nameOf, share = 1) {
+  const part = share < 0.95;
   return ASKS.filter((a) => plan[a.k]).map((a) => {
-    const v = plan[a.k], c = check(a, v), m = c && measured[c.key];
-    const most = c && c.usual !== undefined ? ` (most teams ${show(c.usual, c.unit)})` : '', done = m && c.done ? c.done(m[0]) : null;
-    // a number with no verdict says why: the ask moves it less than one match's luck does (v1 QA: a bare "-")
-    return { ask: a, said: answerText(a, v, nameOf), text: m ? `${show(m[0], c.unit)} ${c.words}${most}${done === null ? '. One match is too few to tell.' : ''}` : 'it never came up', done };
+    const v = plan[a.k], c = check(a, v, share), m = c && measured[c.key], rate = m && TOTALS.has(c.key) && part;
+    const x = m && (rate ? m[0] / share : m[0]), most = c && c.usual !== undefined ? ` (most teams ${show(c.usual, c.unit)})` : '', done = m && c.done ? c.done(x) : null;
+    // a number with no verdict says why: the ask moves it less than the luck of one match, or of these minutes, does
+    const why = done === null ? (part ? '. Too few minutes to tell.' : '. One match is too few to tell.') : '';
+    return { ask: a, said: answerText(a, v, nameOf), text: m ? `${show(m[0], c.unit)} ${c.words}${rate ? `, ${show(x, c.unit)} a match at this rate` : ''}${most}${why}` : 'It never came up', done };
   });
 }

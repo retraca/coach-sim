@@ -222,6 +222,8 @@ button.link:hover { text-decoration: underline; }
 .did.no > b { color: var(--red); }
 .did.na { color: var(--soft); }
 .didit { margin: 14px 0; padding-top: 4px; border-top: 2px solid var(--rule); }
+/* a plan's own minutes in the report, when you changed it during the match */
+.didit h4.span { font: 700 16px/1.25 var(--cond); margin: 14px 0 0; }
 
 /* match */
 .match { display: grid; grid-template-columns: minmax(0, 1fr) 370px; gap: 18px; align-items: start; }
