@@ -7,6 +7,7 @@ import { Match } from './match.js';
 import { layout, draw, pick } from './pitch.js';
 import { MAX_MOVE, PHASES, drawBoard, moveText, phaseCount, phaseOf, words } from './whiteboard.js';
 import * as SD from './stood.js';
+import { downWords } from './formats.js';
 import * as C from './career.js';
 import * as G from './growth.js';
 import * as M from './market.js';
@@ -42,10 +43,26 @@ const select = (opts, value, on, props = {}) => {
 };
 const store = { get: (k, d) => { try { return JSON.parse(localStorage.getItem(k)) ?? d; } catch { return d; } }, set: (k, v) => { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private mode: nothing is kept */ } } };
 let toastTimer;
+/** What a toast must never cover: the tabs and the header, a sticky bar, and any bar's buttons (v1.1 QA: "A club has
+ *  called" sat on the Team and Instructions tabs at 390 for 3.2 s). */
+const UNDER_TOAST = 'header, .scorebar, .kickbar, .gin .end, .bar button, .controls button, button.go';
+/** Places the toast on screen at the first height, from the top down, where it covers none of those. */
+function placeToast(t) {
+  const vh = innerHeight, h0 = t.offsetHeight || 40, w0 = t.offsetWidth || 200, l = (innerWidth - w0) / 2, r = l + w0;
+  const box = [...document.querySelectorAll(UNDER_TOAST)].map((e) => e.getBoundingClientRect())
+    .filter((b) => b.width && b.height && b.bottom > 0 && b.top < vh && b.right > l && b.left < r);
+  const free = (y) => box.every((b) => b.bottom + 6 <= y || b.top - 6 >= y + h0);
+  // try just under each obstacle, from the top, then the top itself; failing all, the bottom edge
+  const ys = [8, ...box.map((b) => b.bottom + 8)].filter((y) => y + h0 <= vh - 8).sort((a, b) => a - b);
+  const y = ys.find(free) ?? vh - h0 - 8;
+  t.style.top = `${Math.round(y)}px`;
+  t.style.bottom = 'auto';
+}
 function toast(text) {
   const t = $('#toast');
   t.textContent = prose(text);
   t.className = 'show';
+  placeToast(t);
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { t.className = ''; }, 3200);
 }
@@ -968,10 +985,25 @@ function changeView() {
     h('div.duties', {}, men.map(([k, p]) => h('label.duty', {}, h('span.lab', {}, reshaped ? '' : L[k]), h('b', {}, p.name),
       select([['', 'His own game'], ...(reshaped ? Object.entries(T.INSTR).map(([v, x]) => [v, x[0]]) : T.instrFor(D, m.you.formation, L[k])), { group: 'Man-mark', items: markOptions(opp) }], t.instr[k] || '', (v, ) => { done(m.setInstr(k, v, `${p.name}: ${v ? (v.startsWith('mark:') ? `mark ${m.nameAt((1 - m.mine) * 11 + Number(v.slice(5)))}` : T.INSTR[v][0].toLowerCase()) : 'own game'}`), `Told ${p.name}`); }))))];
 }
+/** One report row: Yes, No or - (no verdict), what was asked, what happened. */
+const didRow = (done, said, text) => h(`div.did.${done === null ? 'na' : done ? 'yes' : 'no'}`, {}, h('b', {}, done === null ? '-' : done ? 'Yes' : 'No'), h('span', {}, h('strong', {}, `${said}. `), text));
+/** The full-time whiteboard rows: each man and moment drawn, and how near he stood to it over the match (the rings'
+ *  numbers, site/stood.js), so a move the men did not hold is never silent (v1.1 QA: "You asked nothing" after five
+ *  drawn men). Filled once the engine has given the undrawn places. */
+function boardView(m) {
+  if (!Object.values(m.you.board || {}).some((b) => Object.keys(b).length)) return null;
+  const box = h('div.didrows', {}, h('p.hint', {}, 'Measuring where your drawn men stood.'));
+  const nameOf = (l) => last(D.byId.get(m.you.slots?.[l])?.name ?? l);
+  lastStood().then((st) => {
+    const rs = SD.boardRows(st?.off, m.you.board, nameOf);
+    box.replaceChildren(...(st ? [] : [h('p.hint', {}, 'Too little settled open play to measure where they stood.')]), ...rs.map((r) => didRow(st ? r.held : null, r.said, r.text)));
+  }).catch((e) => box.replaceChildren(h('p.hint', {}, `Where they stood could not be measured: ${e.message}`)));
+  return [h('h4.span', {}, 'Your whiteboard'), box];
+}
 /** What you asked, what was measured: when you changed the plan, each plan over its own minutes. */
 function reportView(from = 0, tick = undefined) {
-  const m = S.match, parts = m.didTheyDoIt(tick, from);
-  const rows = (rs) => (rs.length ? h('div.didrows', {}, rs.map((r) => h(`div.did.${r.done === null ? 'na' : r.done ? 'yes' : 'no'}`, {}, h('b', {}, r.done === null ? '-' : r.done ? 'Yes' : 'No'), h('span', {}, h('strong', {}, `${r.ask.ask}: ${r.said}. `), r.text, r.done === null ? '' : '.')))) : h('p.hint', {}, 'You asked nothing: they played their own game.'));
+  const m = S.match, parts = m.didTheyDoIt(tick, from), drawn = Object.keys(m.you.board || {}).length > 0;
+  const rows = (rs) => (rs.length ? h('div.didrows', {}, rs.map((r) => didRow(r.done, `${r.ask.ask}: ${r.said}`, [r.text, r.done === null ? '' : '.']))) : h('p.hint', {}, drawn ? 'You asked nothing beyond your whiteboard.' : 'You asked nothing: they played their own game.'));
   if (parts.length < 2) return rows(parts[0].rows);
   // the minutes: a change at half-time reads so, the last part runs to full time (ticks: 30 a second)
   const at = (t, end) => (t <= 0 ? 'Kick-off' : end && t >= m.meta.ticks - 1 ? 'full time' : Math.abs(t - m.meta.half_tick) <= 60 ? 'half-time' : `${m.minute(t)}'`);
@@ -1018,6 +1050,8 @@ function careerFinish() {
 }
 function viewResult() {
   close3d();
+  // a toast from the match ("Press high: at the next stoppage") is old news on the report (v1.1 QA: still up at 1280)
+  clearTimeout(toastTimer); $('#toast').className = '';
   const m = S.match, s = m.scoreAt(Infinity), mine = s[m.mine], theirs = s[1 - m.mine];
   const names = m.mine ? [m.ai.name, m.you.name] : [m.you.name, m.ai.name];
   const goals = m.feed(Infinity).filter((f) => f.kind === 'goal' || f.kind === 'red').reverse();
@@ -1043,7 +1077,7 @@ function viewResult() {
       h('button', { onclick: () => { if (S.oppMode === 'club') { const lg = D.clubs.find((c) => c.name === S.oppClub)?.league, others = D.clubs.filter((c) => c.league === lg && c.name !== S.oppClub && !c.name.startsWith(S.team.name)); if (others.length) S.oppClub = others[(Math.random() * others.length) | 0].name; } S.opp = null; go('opponent'); toast('A new opponent: change it here, or go on'); } }, 'New opponent'),
       watch),
     statsView(Infinity),
-    h('div.didit', {}, h('h3', {}, 'Did they do what you asked?'), reportView(0, m.meta.ticks)),
+    h('div.didit', {}, h('h3', {}, 'Did they do what you asked?'), reportView(0, m.meta.ticks), boardView(m)),
     S.report && h('details', {}, h('summary', {}, 'What happened'), feedView())));
   fitNames();
 }
@@ -1123,15 +1157,17 @@ function sackedCard(c) {
     historyLine(c),
     c.offers?.length ? [h('h3', {}, c.offers.length > 1 ? 'Clubs that want you' : 'A club wants you'), c.offers.map((o, i) => offerCard(c, o, i))]
       : h('p', {}, w ? `${plural(w, 'week')} out of work, ${C.dateYear(c.day)}. No club has called yet.` : 'No club has called yet.'),
-    h('p.hint', {}, 'A club calls when its own coach goes and your record fits it: the better your seasons against their aims, the sooner and the bigger the club. About four in ten sacked coaches are back in a top flight within a year, six in ten within two (top flights, 2013-2024). While you wait, your old league plays on.'),
-    h('div.bar.wrap', {}, h('button', { onclick: wait(1) }, 'Wait a week'), h('button', { onclick: wait(26) }, c.offers?.length ? 'Wait for another club' : 'Wait until a club calls'),
+    // his own odds as well as everyone's (v1.1 QA: 121-123 weeks after a first season sacked in 15th, read against "four
+    // in ten within a year"); "until a club calls" waits until one does (it stopped at 26 weeks: 5 presses)
+    h('p.hint', {}, `A club calls when its own coach goes and your record fits it: the better your seasons against their aims, the sooner and the bigger the club. About four in ten sacked coaches are back in a top flight within a year, six in ten within two (top flights, 2013-2024); with your record, about ${Math.max(1, Math.round(10 * C.callOdds(c)))} in ten would hear within a year. While you wait, your old league plays on.`),
+    h('div.bar.wrap', {}, h('button', { onclick: wait(1) }, 'Wait a week'), h('button', { onclick: wait(520) }, c.offers?.length ? 'Wait for another club' : 'Wait until a club calls'),
       h('button', { onclick: () => { S.picker = true; go('club'); } }, 'Start a new career')));
 }
 /** An offer: the club, its league, what its board would want, its budget, and the two answers. */
 function offerCard(c, o, i) {
   const answer = (yes) => () => { yes ? C.takeOffer(D, c, i) : C.declineOffer(D, c, i); if (yes && c.phase === 'plan') openCareer(c); else { saveCareer(); drawRecord(); render(); } };
   return h('div.offer', {},
-    h('p', {}, h('b', {}, o.club), ` (${lgShort(o.league)}, ${C.strongest(o.rank, o.n)}).`),
+    h('p', {}, h('b', {}, o.club), ` (${lgShort(o.league)}, ${C.strongest(o.rank, o.n)}): ${C.levelWords(D, c, o)}.`),
     h('p', {}, `Their board would want you to ${o.aim} ${cap(o.budget)}.`),
     h('div.bar.wrap', {}, h('button.go', { onclick: answer(true) }, `Take the ${o.club} job`), h('button', { onclick: answer(false) }, 'Turn it down')));
 }
@@ -1255,9 +1291,12 @@ function seasonCard(c) {
     (s.titles?.length ? s.titles : [[null, s.champion]]).map(([n, w]) => h('p', {}, w === c.club ? h('b', {}, n ? `${n} champions!` : 'Champions!') : `${n ? `${n} champions` : 'Champions'}: ${w}.`)),
     s.cupText && h('p', {}, s.cupWon ? h('b', {}, `${s.cupName} winners! `) : `${s.cupName}: `, s.cupWon ? s.cupText.replace(/^Won the [^,.]*[,.] ?/, '').replace(/^./, (x) => x.toUpperCase()) : low(s.cupText)),
     s.eu && h('p', {}, s.eu.won ? h('b', {}, `${s.eu.name} winners!`) : `${s.eu.name}: ${low(s.eu.text)}`),
-    h('p', {}, `Won ${s.w}, drew ${s.d}, lost ${s.l}. Goals ${s.gf}-${s.ga}.`),
-    s.scorers.length > 0 && h('p', {}, `Top scorers: ${s.scorers.map(([n, k]) => `${n} ${k}`).join(', ')}.`),
-    s.minutes.length > 0 && h('p', {}, `Most minutes: ${s.minutes.map(([n, k]) => `${n} ${k.toLocaleString('en-US')}`).join(', ')}.`),
+    // a mid-season arrival: his own league matches, then the club's season, and the men's numbers are his matches' only
+    s.own ? [h('p', {}, `Your ${plural(s.own.n, 'league match', 'league matches')}: won ${s.own.w}, drew ${s.own.d}, lost ${s.own.l}. Goals ${s.own.gf}-${s.own.ga}.`),
+      h('p', {}, `The club's season, ${plural(s.p, 'match', 'matches')}: won ${s.w}, drew ${s.d}, lost ${s.l}. Goals ${s.gf}-${s.ga}.`)]
+      : h('p', {}, `Won ${s.w}, drew ${s.d}, lost ${s.l}. Goals ${s.gf}-${s.ga}.`),
+    s.scorers.length > 0 && h('p', {}, `Top scorers${s.own ? ` in your ${plural(s.own.games, 'match', 'matches')}` : ''}: ${s.scorers.map(([n, k]) => `${n} ${k}`).join(', ')}.`),
+    s.minutes.length > 0 && h('p', {}, `Most minutes${s.own ? ` in your ${plural(s.own.games, 'match', 'matches')}` : ''}: ${s.minutes.map(([n, k]) => `${n} ${k.toLocaleString('en-US')}`).join(', ')}.`),
     s.debuts?.length > 0 && h('p', {}, `League debuts: ${nameText(s.debuts)}.`),
     h('p', {}, `How settled they were in your game by the end: ${g}, ${C.GRADE[g]}.`),
     c.seasons.length > 1 && historyLine(c),
@@ -1327,7 +1366,7 @@ function summerCard(c) {
         return row(f.id, `${kind(p)}${age1(p)}, from ${f.from}`, `Level ${lv(C.levelOf(D, c, f.id))}; he would sign for ${plural(f.len, 'season')}.`, [on ? btn('Signed: undo', true, () => C.sign(D, c, f.id, false)) : btn('Sign him', false, () => C.sign(D, c, f.id))], false);
       })],
     c.tw && [h('h3', {}, `The ${C.windowName(c)} transfer window`), windowCard(c)],
-    h('p.hint', {}, 'No club goes down or comes up: the game has no second tiers yet. The other clubs buy and sell real players over the summer too, bring on their own youngsters, and their men age as yours do.'),
+    h('p.hint', {}, `${downWords(c.league, c.season.yi, c.season.stages.some((x) => x.kind === 'po'))} The other clubs buy and sell real players over the summer too, bring on their own youngsters, and their men age as yours do.`),
     nextButton(c));
 }
 // ---------- the transfer windows (stage 3b) ----------
@@ -1463,7 +1502,7 @@ function inboxList(c) {
   return h('section.side.inbox', {},
     h('h3.first', {}, 'Inbox'),
     // the mid-season window's news opens its card while it is open
-    h('ul.mail', {}, list.map((e) => h('li', {}, h('small', {}, C.dateText(e.day)), h('b', {}, e.text), e.why && h('span', {}, e.why),
+    h('ul.mail', {}, list.map((e) => h('li', {}, h('small', {}, C.inboxDate(c, e.day)), h('b', {}, e.text), e.why && h('span', {}, e.why),
       e.tw && c.tw?.key === e.tw && c.tw.kind === 'mid' && !c.live && h('button.link.inline', { type: 'button', onclick: () => { S.winOpen = true; render(); $('.window')?.scrollIntoView({ block: 'start' }); } }, 'Open the window')))),
     c.inbox.length > 8 && h('button', { onclick: () => { S.inboxAll = !S.inboxAll; render(); } }, S.inboxAll ? 'Show fewer' : `Show all ${c.inbox.length}`));
 }
@@ -1497,7 +1536,7 @@ function cupView(c, res) {
   return h('details.round', {}, h('summary', {}, `${K0.name}${K0.winner ? `: won by ${K0.winner}` : done.length ? `, ${done.at(-1).name.toLowerCase()} played` : ', not started'}`),
     // the player's line about the cup from the pack (a save's season kept the old sourcing notes, with their P and E),
     // and the final's ground (v1 QA: "Final: null." where none is announced)
-    h('p.hint', {}, [D.cups?.[S0.league]?.say, `Final: ${K0.venue ?? 'the ground is not announced yet'}.`].filter(Boolean).join(' ')),
+    h('p.hint', {}, [C.cupSay(D, S0.league), `Final: ${K0.venue ?? 'the ground is not announced yet'}.`].filter(Boolean).join(' ')),
     done.slice().reverse().map((R) => [h('h3.group', {}, R.name), R.ties.slice().sort((a, b) => mine(b) - mine(a)).map((i) => S0.ties[i].fx.map((x) => S0.fixtures[x]).filter((f) => f.s).map(res))]));
 }
 /** The European cup when his club is in it: the league phase's table in its three parts (the top 8 to the round of 16,

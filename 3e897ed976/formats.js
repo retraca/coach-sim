@@ -144,6 +144,16 @@ export function formatWords(league, idx = 0, n = 0) {
   if (po) bits.push(`The ${po.places.map(ordinal).join(' and ')} play${po.places.length > 1 ? '' : 's'} a two-legged relegation play-off against a second-tier club.`);
   return bits.join(' ');
 }
+/** The season end's one word on going down: what the real league does (its own note's play-off), and that the game
+ *  keeps every club for now (no second tiers yet), as career.js says after a lost play-off. played: the game played
+ *  the play-off this season (it needs second-tier clubs from the cup's pool). */
+export function downWords(league, idx = 0, played = false) {
+  // MLS has no relegation; Liga MX none since 2020 (P, above)
+  if (league === 'MLS' || league === 'Liga MX') return 'No club goes down or comes up, as in the real league.';
+  const po = stagesOf(league, idx).find((x) => x.kind === 'po');
+  const real = `In the real league the bottom clubs go down${po ? ` and the ${po.places.map(ordinal).join(' and ')} play${po.places.length > 1 ? '' : 's'} a relegation play-off against a second-tier club` : ''}.`;
+  return `${real} The game has no second tiers yet, so every club stays for now${po && played ? ', the play-off\'s losers too' : ''}.`;
+}
 export const ordinal = (n) => `${n}${[, 'st', 'nd', 'rd'][(n % 100 >> 3) ^ 1 && n % 10] || 'th'}`;
 
 // ---------- the matches of a stage ----------

@@ -57,7 +57,8 @@ export function check(a, v, share = 1) {
   if (!d) return null;
   const [key, words, unit] = d, at = ASKED[a.id]?.[v] ?? ASKED[a.id]?.any, usual = USUAL[key];
   const gap = at ? at[0] - usual : 0, sd = at ? at[1] / Math.sqrt(share) : 0, past = (x, f) => (x - usual) / gap > f;
-  return { key, words, unit, usual, done: at && Math.abs(gap) > 1.5 * sd ? (x) => past(x, 0.5) : at && Math.abs(gap) > 0.6 * sd ? (x) => past(x, 1) || null : null };
+  // asked: what teams asked this do; full: whether a whole match could give a verdict (the report's words say why not)
+  return { key, words, unit, usual, asked: at?.[0], full: !!at && Math.abs(gap) > 0.6 * at[1], done: at && Math.abs(gap) > 1.5 * sd ? (x) => past(x, 0.5) : at && Math.abs(gap) > 0.6 * sd ? (x) => past(x, 1) || null : null };
 }
 export const show = (v, unit) => (unit === 'pct' ? `${Math.round(100 * v)}%` : unit === 'pts' ? String(Math.round(100 * v)) : unit === 'n' ? String(Math.round(v)) : unit === 's' ? v.toFixed(1) : unit === 'num' ? v.toFixed(1) : v.toFixed(0));
 
@@ -70,9 +71,16 @@ export function report(plan, measured, nameOf, share = 1) {
   const part = share < 0.95;
   return ASKS.filter((a) => plan[a.k]).map((a) => {
     const v = plan[a.k], c = check(a, v, share), m = c && measured[c.key], rate = m && TOTALS.has(c.key) && part;
-    const x = m && (rate ? m[0] / share : m[0]), most = c && c.usual !== undefined ? ` (most teams ${show(c.usual, c.unit)})` : '', done = m && c.done ? c.done(x) : null;
-    // a number with no verdict says why: the ask moves it less than the luck of one match, or of these minutes, does
-    const why = done === null ? (part ? '. Too few minutes to tell.' : '. One match is too few to tell.') : '';
+    // beside most teams' number, what teams asked this do, so a verdict can be read off the numbers (v1.1 QA: "Halfway.
+    // 57 m (most teams 64)" judged No, where teams asked for halfway meet them at 49)
+    const x = m && (rate ? m[0] / share : m[0]), done = m && c.done ? c.done(x) : null;
+    const most = c && c.usual !== undefined ? ` (most teams ${show(c.usual, c.unit)}${c.asked != null && show(c.asked, c.unit) !== show(c.usual, c.unit) ? `, teams asked this ${show(c.asked, c.unit)}` : ''})` : '';
+    // a number with no verdict says why: teams asked this play as most teams do (v1.1 QA: "Too few minutes to tell" on
+    // 67 minutes of "5 m behind halfway", 45 m either way), or the gap is short of the luck of a match, or of these minutes
+    const short = c?.asked != null && (x - c.usual) / (c.asked - c.usual) < 1;
+    const why = done === true ? '' : done === false ? (c.asked != null ? '. Nearer what most teams do than what teams asked this do' : '') : !c.full ? `. Teams asked this play much as most teams do: ${part ? 'these minutes' : 'one match'} cannot tell your ask from their own game.`
+      : c.done && short ? `. ${(x - c.usual) / (c.asked - c.usual) < 0 ? 'The other way from' : 'Not all the way to'} what teams asked this do, and within the luck of ${part ? 'these minutes' : 'one match'}: too close to tell.`
+      : part ? '. Too few minutes to tell.' : '. One match is too few to tell.';
     return { ask: a, said: answerText(a, v, nameOf), text: m ? `${show(m[0], c.unit)} ${c.words}${rate ? `, ${show(x, c.unit)} a match at this rate` : ''}${most}${why}` : 'It never came up', done };
   });
 }

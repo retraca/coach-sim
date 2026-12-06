@@ -254,7 +254,18 @@ export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, 
 
   for (const m of opp) men.append(el('g', { class: 'wopp', transform: `translate(${f1(X(m.at[1]))} ${f1(Y(m.at[0]))})` }, el('circle', { r: 1.75 }), text(0, 0.72, m.shirt, 'wnum mid')));
   const ballG = el('g', { class: onball ? 'wball can' : 'wball' }, el('circle', { r: 1.9, class: 'whit' }), el('circle', { r: 0.95 }));
-  const placeBall = () => ballG.setAttribute('transform', `translate(${f1(X(ball[1]))} ${f1(Y(ball[0]))})`);
+  // a man of ours stood on the ball (the striker on their man, "Without it: Middle") gets it beside his disc, its grip no
+  // wider than the gap, so his number shows and a finger on his disc takes him (v1.1 QA: a drag from his center took the
+  // ball, 31 of 120 points of his tap area)
+  const placeBall = () => {
+    const on = mine.map((q) => [q, dist(q.at, ball)]).filter(([, d]) => d < 3.1).sort((a, b) => a[1] - b[1])[0];
+    let at = ball;
+    // beside him across the pitch, on the ball's side (toward the middle when it is on him): his name goes under or over
+    // his disc, so a ball above or below sat on it ("I●k" for Isak at 390)
+    if (on) { const [q] = on, s = Math.abs(ball[1] - q.at[1]) > 0.3 ? Math.sign(ball[1] - q.at[1]) : q.at[1] > 34 ? -1 : 1, y = q.at[1] + s * 3.3; at = [q.at[0], y < 1 || y > 67 ? q.at[1] - s * 3.3 : y]; }
+    ballG.firstChild.setAttribute('r', on ? 1.2 : 1.9);
+    ballG.setAttribute('transform', `translate(${f1(X(at[1]))} ${f1(Y(at[0]))})`);
+  };
   // names stay on the board and off each other: each man, top of the board first, writes his name under
   // his disc, else over it, wherever it lands on no other name and the fewest discs; with no room, only his number
   const tagOf = new Map();
@@ -300,6 +311,7 @@ export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, 
       m.moved = m.at !== m.base;
       tag.classList.toggle('moved', m.moved);
       place();
+      placeBall();
       ink();
       if (done) onmove(m.label, m.moved ? [+(m.at[0] - m.base[0]).toFixed(1), +(m.at[1] - m.base[1]).toFixed(1)] : null);
     };

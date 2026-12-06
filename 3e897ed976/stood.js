@@ -3,7 +3,7 @@
 // drawn on the board is only partly taken (5 Dec: a center back drawn 6 m higher in the block stood 1 m higher, and
 // the board never said so). The board draws the measured gap as a ring. No DOM.
 // Own frame everywhere, as on the board: x 0 at our goal to 105, y 0 at our right touchline to 68.
-import { MAX_MOVE } from './whiteboard.js';
+import { MAX_MOVE, PHASES, moveText } from './whiteboard.js';
 
 const ST = 69;
 const OUT = ['out: throw-in', 'out: goal kick', 'out: corner', 'goal', 'own goal', 'foul', 'offside', 'half-time'];
@@ -68,7 +68,8 @@ export function looks(list) {
 }
 
 /**
- * Each man's mean gap from his board place, by phase: {phaseId: {label: [dx, dy, n]}}. spots[k] = the engine's 22
+ * Each man's mean gap from his board place, by phase: {phaseId: {label: [dx, dy, n, x, y]}} (x, y: the mean place the
+ * board gave him there, drawing included). spots[k] = the engine's 22
  * places for look k (our team first, no drawing); `apart` = the board's own spreading of men who share a place, so
  * the gap is from the place the board shows him on; board = the drawing.
  */
@@ -79,12 +80,48 @@ export function offsets(list, idx, spots, labels, board, apart = (ps) => ps) {
     if (!cache.has(k)) cache.set(k, apart(spots[k].slice(0, 11)));
     const base = cache.get(k), ph = (out[s.id] ??= {});
     s.men.forEach(([x, y], i) => {
-      const l = labels[i], mv = moveAt(board?.[l], s.ball[0], s.inPoss), a = (ph[l] ??= [0, 0, 0]);
+      const l = labels[i], mv = moveAt(board?.[l], s.ball[0], s.inPoss), a = (ph[l] ??= [0, 0, 0, 0, 0]);
       a[0] += x - (base[i][0] + mv[0]);
       a[1] += y - (base[i][1] + mv[1]);
       a[2]++;
+      a[3] += base[i][0] + mv[0];
+      a[4] += base[i][1] + mv[1];
     });
   });
-  for (const ph of Object.values(out)) for (const a of Object.values(ph)) { a[0] /= a[2]; a[1] /= a[2]; }
+  for (const ph of Object.values(out)) for (const a of Object.values(ph)) for (const k of [0, 1, 3, 4]) a[k] /= a[2];
+  return out;
+}
+
+/** Within this many m of the drawn place a man held it: the rings of men nobody moved sit 0.5 to 7 m off theirs. */
+export const HELD = 4;
+const r0 = (v) => Math.max(1, Math.round(Math.abs(v)));
+/** Where he stood against the place drawn, in words: "18 m inside the touchline you drew him on", "9 m deeper and 5 m
+ *  nearer the middle than you drew him". gap = [dx, dy] (own frame), at = the drawn place. */
+export function gapText([dx, dy], [, y]) {
+  const d = Math.hypot(dx, dy);
+  if (Math.round(d) <= HELD) return `He stood within ${r0(d)} m of it`;
+  const along = Math.abs(dx) >= 2.5 ? `${r0(dx)} m ${dx > 0 ? 'higher' : 'deeper'}` : '';
+  if (Math.abs(dy) < 2.5) return `He stood ${along} than you drew him`;
+  const inward = Math.abs(y + dy - 34) < Math.abs(y - 34);
+  // drawn by a touchline and pulled in from it: say so (the v1.1 QA's winger drawn on it stood 18 m inside)
+  if ((y < 8 || y > 60) && inward) return `He stood ${r0(dy)} m inside the touchline you drew him on${along ? `, and ${along} than you drew him` : ''}`;
+  const across = Math.abs(y - 34) < 6 ? `${r0(dy)} m to our ${dy > 0 ? 'left' : 'right'}` : `${r0(dy)} m ${inward ? 'nearer the middle' : 'wider'}`;
+  return `He stood ${[along, across].filter(Boolean).join(' and ')} than you drew him`;
+}
+
+/** The whiteboard against a match: one row for each man and moment drawn, in the board's order of moments.
+ *  off = offsets() above (null: too little settled play to measure), board = the drawing, nameOf(label).
+ *  {label, ph, said, gap, held (true, false, or null when he was seen there under 30 s), text}. */
+export function boardRows(off, board, nameOf) {
+  const out = [];
+  for (const ph of PHASES.filter((p) => p.move !== undefined)) {
+    for (const [l, b] of Object.entries(board || {})) {
+      if (!b[ph.id]) continue;
+      const a = off?.[ph.id]?.[l], said = `${nameOf(l)}, ${ph.group.toLowerCase()}, ${ph.name.toLowerCase()}: ${moveText(b[ph.id])}`;
+      if (!a || a[2] < 60) { out.push({ label: l, ph: ph.id, said, gap: null, held: null, text: 'The match was in that moment too little to tell where he stood (under 30 seconds of settled play).' }); continue; }
+      const gap = Math.hypot(a[0], a[1]), mins = Math.round(a[2] / 120);
+      out.push({ label: l, ph: ph.id, said, gap, held: Math.round(gap) <= HELD, text: `${gapText([a[0], a[1]], [a[3], a[4]])}, on average over ${mins < 1 ? 'under a minute' : `${mins} minute${mins === 1 ? '' : 's'}`} of play there.` });
+    }
+  }
   return out;
 }
