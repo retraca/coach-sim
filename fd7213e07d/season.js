@@ -109,6 +109,20 @@ function cupPlan(def, league, yi) {
   }
   return rows.map(([name, date, legs, et, pens, neutral, home]) => ({ name, legs, et, pens, neutral, home, days: [].concat(date).map((s) => moved(s, shift)) }));
 }
+/** A cup plan with each round's days moved off the European nights (`near`: within two days of one), by a day at
+ * a time, later first, up to a week; a two-legged round keeps its first leg three or more days before its second. */
+function clearOf(cup, near) {
+  if (!cup) return cup;
+  return cup.map((r) => {
+    const days = [];
+    for (const d of r.days) {
+      const after = days.at(-1) ?? -Infinity;
+      const k = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7].find((j) => !near(d + j) && d + j - after >= 3);
+      days.push(d + (k ?? 0));
+    }
+    return { ...r, days };
+  });
+}
 /** How many rounds a table stage takes. */
 function countOf(st, clubs) {
   const rr = (k, legs) => (k % 2 ? k : k - 1) * legs;
@@ -126,11 +140,14 @@ function countOf(st, clubs) {
 export function plan(o) {
   const stages = F.stagesOf(o.league, o.yi, o.meta.legs ?? 2).filter((s) => s.kind !== 'po' || (o.po?.length ?? 0) >= s.places.length);
   const [y, m, d] = F.startOf(o.league, o.yi, o.meta.start), breaks = o.meta.breaks ?? [];
-  const cup = cupPlan(o.cup, o.league, o.yi), cupDays = cup ? cup.flatMap((r) => r.days) : [];
-  const avoid = (day) => cupDays.some((x) => Math.abs(x - day) <= 2);
   // the European nights keep the league's midweek rounds off, never its Saturdays
   const eu = o.eu ?? null, euDays = eu ? [...eu.lp.flat(), ...Object.values(eu.ko).flat(2)] : [];
   const night = (day) => euDays.some((x) => Math.abs(x - day) <= 2);
+  // and the cup's rounds: a round within two days of a European night moves to the nearest day three or more from
+  // every night, later first, its legs kept in order (E: a federation moves a European club's tie; the real dates put
+  // 26 cup matches of 22 of the 80 European clubs within two days of a night, Slavia's and Plzen's Czech Cup on the night)
+  const cup = clearOf(cupPlan(o.cup, o.league, o.yi), night), cupDays = cup ? cup.flatMap((r) => r.days) : [];
+  const avoid = (day) => cupDays.some((x) => Math.abs(x - day) <= 2);
   // the league's real span (career.js LEAGUES end): its first run of table rounds ends near its real last day, not as
   // soon as the Saturdays allow (v1 QA: the Primeira Liga ended on 20 March, Ligue 1 on 10 April, the Premier League
   // on 1 May with 10 midweek rounds)

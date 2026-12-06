@@ -2149,8 +2149,9 @@ export const MARKET = { log: null };
 /** What a man the dump gives no value is worth at most: the median value of his league's valued men who played about
  * as much (P, the pack; all leagues' when his league has fewer than 20). Under 90 league minutes, less than a match:
  * the men with none (€1.8M in the Premier League, €1M in La Liga, Serie A and the Bundesliga, €0.25M to €0.9M
- * elsewhere). The pack gives no-value men one placeholder level per club, about its 25th percentile (3,481 of its 3,593
- * have no minutes), and the fit at that level prices boys of 16 to 19 at big clubs at €40M to €97M. From 90 minutes,
+ * elsewhere). The pack gives no-value men a placeholder level from their club's valued men, its 5th percentile at 21
+ * and under, 15th at 22-25, 25th from 26 (tools/players/world.py; 3,481 of its 3,593 have no minutes), and the fit at
+ * such a level priced boys of 16 to 19 at big clubs at €40M to €97M (at the flat 25th, before 6 Dec). From 90 minutes,
  * the men in his band, 90 to 299, 300 to 899 or 900 and more (€20M, €25M and €25M in the Premier League): the 55 such
  * men are mostly ones the join with Transfermarkt missed, as Everton's Dibling (119 minutes) and Hackney (205), whom
  * the no-minutes cap priced at a tenth of what men who played as much are worth. */
