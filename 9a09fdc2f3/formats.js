@@ -25,10 +25,6 @@ export function roundRobin(clubs, legs, byes = null) {
 }
 
 // ---------- who is in which group ----------
-/** Argentina 2026 Apertura zones (P: the season article's group tables, AFA); Zone B is the other 15. The 2027
- * career season plays the 2026 format and zones (E: the 2027 draw is not out). */
-const ARG_A = ['Estudiantes de La Plata', 'Boca Juniors', 'Vélez Sarsfield', 'Talleres', 'Independiente', 'Lanús', 'San Lorenzo', 'Unión', 'Instituto',
-  'Defensa y Justicia', 'Gimnasia y Esgrima de Mendoza', 'Platense', 'Central Córdoba', "Newell's Old Boys", 'Deportivo Riestra'];
 /** MLS 2027 conferences (P: the 2027 MLS season article's map) and the five divisions of six from 2027/28 (P: the
  * 2027-28 MLS season article). Pack names. */
 const MLS_EAST = ['Atlanta United', 'Charlotte', 'Chicago Fire', 'Columbus Crew', 'FC Cincinnati', 'D.C. United', 'Inter Miami', 'CF Montréal', 'Nashville SC',
@@ -44,9 +40,9 @@ const split2 = (clubs, a) => [clubs.filter((x) => a.includes(x)), clubs.filter((
 
 // ---------- the formats ----------
 /** Each league's season as stages. Stage kinds:
- *  rr      everyone plays everyone `legs` times (flip: venues the other way round, a Clausura after its Apertura)
- *  groups  round robins inside fixed groups (zones, conferences); inter: the two zones' clubs with a round off meet
- *          each other, and round 6 is a whole round across the zones (Argentina)
+ *  rr      everyone plays everyone `legs` times (flip: venues the other way round, a Clausura after its Apertura;
+ *          part: [from, to], rounds of one round robin that runs on with the grounds swapped, Argentina's two halves)
+ *  groups  round robins inside fixed groups (conferences)
  *  div     MLS from 2027/28: your division twice, the other 24 once, 34 rounds, one table
  *  split   after the stage before, the table splits into groups by place; each plays inside its group `legs` times,
  *          points carried (a club never finishes above a club of a higher group)
@@ -84,16 +80,18 @@ export const FORMATS = {
       { kind: 'ko', name: 'Clausura Liguilla', t: 1, top: 8, legs: [2, 2, 2], rounds: ['quarter-final', 'semi-final', 'final'], et: [false, false, true] },
     ],
   },
-  // Apertura (22 January to 24 May) and Clausura (from 23 July): two zones of 15, each plays its zone once plus two
-  // matches across the zones: 16 (P). The top eight of each zone go to a round of 16, 1st of one zone against 8th of
-  // the other (P: the 2026 bracket); single matches at the higher seed, the final at a neutral ground, extra time
-  // and penalties (P). The aggregate table's last goes down (P; the relegation by average is left out).
+  // 2027: all 30 clubs in one round robin; after matchdays 15 and 30 the top 16 play off for the Apertura and the
+  // Clausura (P: research/11 4.4, AFA's new format from 24 January 2027). 29 rounds make a round robin of 30, so the
+  // 30th matchday is the first again with the grounds swapped (E: the derby round of the 2026 format); each title's
+  // table is its own 15 matches (E). The round of 16 is 1st against 16th, single matches at the higher seed, the final
+  // at a neutral ground, extra time and penalties (P: the 2026 rules). The aggregate table's last goes down (P; the
+  // relegation by average is left out).
   'Liga Profesional': {
     stages: [
-      { kind: 'groups', name: 'Apertura', t: 0, legs: 1, inter: true, zones: 'arg', windows: 'partial' },
-      { kind: 'ko', name: 'Apertura play-offs', t: 0, top: 8, per: 'group', legs: [1, 1, 1, 1], rounds: ['round of 16', 'quarter-final', 'semi-final', 'final'], et: [true, true, true, true], neutral: true },
-      { kind: 'groups', name: 'Clausura', t: 1, legs: 1, inter: true, zones: 'arg', flip: true, start: '07-23', windows: 'partial' },
-      { kind: 'ko', name: 'Clausura play-offs', t: 1, top: 8, per: 'group', legs: [1, 1, 1, 1], rounds: ['round of 16', 'quarter-final', 'semi-final', 'final'], et: [true, true, true, true], neutral: true },
+      { kind: 'rr', name: 'Apertura', t: 0, legs: 1, part: [0, 15], windows: 'partial' },
+      { kind: 'ko', name: 'Apertura play-offs', t: 0, top: 16, legs: [1, 1, 1, 1], rounds: ['round of 16', 'quarter-final', 'semi-final', 'final'], et: [true, true, true, true], neutral: true },
+      { kind: 'rr', name: 'Clausura', t: 1, legs: 1, part: [15, 30], start: '07-23', windows: 'partial' },
+      { kind: 'ko', name: 'Clausura play-offs', t: 1, top: 16, legs: [1, 1, 1, 1], rounds: ['round of 16', 'quarter-final', 'semi-final', 'final'], et: [true, true, true, true], neutral: true },
     ],
   },
   'Primeira Liga': { po: [16] }, // the 16th plays Liga Portugal 2's 3rd (P)
@@ -138,7 +136,7 @@ export function formatWords(league, idx = 0, n = 0) {
   if (league === 'MLS' && idx === 0) bits.push('A sprint season: 14 matches inside your conference, then the top eight of each conference play a knockout to MLS Cup.');
   else if (league === 'MLS') bits.push('Five divisions of six: your division twice, the other 24 clubs once, one table; the division winners and the next 11 go into the play-offs.');
   else if (league === 'Liga MX') bits.push('Two short tournaments, the Apertura and the Clausura, 17 rounds each; the top eight of each go into the Liguilla, two-legged knockout ties.');
-  else if (league === 'Liga Profesional') bits.push('Apertura and Clausura: two zones of 15, your zone once and two matches across the zones; the top eight of each zone go into a knockout.');
+  else if (league === 'Liga Profesional') bits.push('One table of 30, everyone once, split in two: after 15 rounds the top 16 play a knockout for the Apertura, after the other 15 for the Clausura.');
   // n clubs meeting each other legs times: (n - 1) rounds a leg, one more when n is odd (a club sits out each round)
   else if (sp) bits.push(`After ${n ? (n - 1 + (n % 2)) * s[0].legs : 'the first'} rounds the table splits: ${sp.groups.map(([g, k]) => `${g.replace(/^(?!Europe)\w/, (x) => x.toLowerCase())} (${k})`).join(', ')}, each playing ${sp.legs === 1 ? 'once' : 'twice'} more inside its group, points carried.`);
   if (po) bits.push(`The ${po.places.map(ordinal).join(' and ')} play${po.places.length > 1 ? '' : 's'} a two-legged relegation play-off against a second-tier club.`);
@@ -159,7 +157,6 @@ export const ordinal = (n) => `${n}${[, 'st', 'nd', 'rd'][(n % 100 >> 3) ^ 1 && 
 // ---------- the matches of a stage ----------
 /** The fixed groups of a `groups` stage. */
 export function groupsOf(stage, clubs) {
-  if (stage.zones === 'arg') { const [a, b] = split2(clubs, ARG_A); return [['Zone A', a], ['Zone B', b]]; }
   if (stage.zones === 'mls') { const [a, b] = split2(clubs, MLS_EAST); return [['Eastern Conference', a], ['Western Conference', b]]; }
   return [['', clubs]];
 }
@@ -167,6 +164,10 @@ export function groupsOf(stage, clubs) {
  * order: the clubs as the table stands (split), in the dice's order otherwise. */
 export function stageRounds(stage, clubs, order = clubs) {
   const flip = (rs) => (stage.flip ? rs.map((p) => p.map(([h, a]) => [a, h])) : rs);
+  if (stage.kind === 'rr' && stage.part) { // a slice of one round robin, then the same again with the grounds swapped
+    const all = roundRobin(clubs, stage.legs);
+    return { rounds: [...all, ...all.map((p) => p.map(([h, a]) => [a, h]))].slice(...stage.part), groups: null };
+  }
   if (stage.kind === 'rr') return { rounds: flip(roundRobin(clubs, stage.legs)), groups: null };
   if (stage.kind === 'split') {
     let at = 0;
@@ -175,22 +176,8 @@ export function stageRounds(stage, clubs, order = clubs) {
     return { rounds: Array.from({ length: R }, (_, r) => per.flatMap((x) => x[r] ?? [])), groups };
   }
   if (stage.kind === 'groups') {
-    const groups = groupsOf(stage, clubs), byes = groups.map(() => []), per = groups.map(([, g], k) => roundRobin(g, stage.legs, byes[k]));
-    const R = Math.max(...per.map((x) => x.length)), rounds = [];
-    for (let r = 0; r < R; r++) {
-      const pairs = per.flatMap((x) => x[r] ?? []);
-      // two zones of 15: the two clubs with the round off meet each other (P: two matches across the zones)
-      if (stage.inter && byes[0][r] && byes[1][r]) pairs.push(r % 2 ? [byes[1][r], byes[0][r]] : [byes[0][r], byes[1][r]]);
-      rounds.push(pairs);
-    }
-    if (stage.inter) {
-      // round 6: a whole round across the zones, each club against the club the dice paired it with (P: "in the sixth
-      // round, against a second team determined by a draw"); a club never meets its first opponent across the zones twice
-      const [A, B] = groups.map(([, g]) => g), met = new Set(rounds.flat().map(([h, a]) => `${h}|${a}`));
-      const cross = A.map((x, i) => [x, B[(i + 3) % B.length]]).map(([x, y], i) => (met.has(`${x}|${y}`) || met.has(`${y}|${x}`) ? [x, B[(i + 4) % B.length]] : [x, y]));
-      rounds.splice(5, 0, cross.map(([x, y], i) => (i % 2 ? [y, x] : [x, y])));
-    }
-    return { rounds: flip(rounds), groups };
+    const groups = groupsOf(stage, clubs), per = groups.map(([, g]) => roundRobin(g, stage.legs)), R = Math.max(...per.map((x) => x.length));
+    return { rounds: flip(Array.from({ length: R }, (_, r) => per.flatMap((x) => x[r] ?? []))), groups };
   }
   if (stage.kind === 'div') return { rounds: divRounds(stage.groups ?? MLS_DIV.map(([n, g]) => [n, g.filter((x) => clubs.includes(x))])), groups: stage.groups ?? MLS_DIV };
   throw new Error(`no rounds for a ${stage.kind} stage`);

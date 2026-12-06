@@ -37,7 +37,9 @@ export function windowsOf(y) {
  * and stops for the second (Liga MX and Argentina in 2026, P; research 4.3 and 4.4). */
 export const inWindow = (day, partial = false) =>
   windowsOf(parts(day).y).some(([a, b]) => day >= a && day <= b && !(partial && b - a >= 15 && day < a + 7));
-export const inRanges = (day, list) => { const p = parts(day), md = p.m * 100 + p.d; return list.some(([a, b]) => (a <= b ? md >= a && md <= b : md >= a || md <= b)); };
+/** Whether a day falls in one of a league's breaks: [from, to] as month*100+day, every year, or with a third element
+ * only in that year (a break of one season, such as the Brasileirão's for the 2027 Women's World Cup). */
+export const inRanges = (day, list) => { const p = parts(day), md = p.m * 100 + p.d; return list.some(([a, b, y]) => (y == null || y === p.y) && (a <= b ? md >= a && md <= b : md >= a || md <= b)); };
 const TABLE = new Set(['rr', 'split', 'groups', 'div']);
 
 // ---------- the calendar ----------
@@ -110,7 +112,7 @@ function cupPlan(def, league, yi) {
 /** How many rounds a table stage takes. */
 function countOf(st, clubs) {
   const rr = (k, legs) => (k % 2 ? k : k - 1) * legs;
-  if (st.kind === 'rr') return rr(clubs.length, st.legs);
+  if (st.kind === 'rr') return st.part ? st.part[1] - st.part[0] : rr(clubs.length, st.legs);
   if (st.kind === 'split') return Math.max(...st.groups.map(([, k]) => rr(k, st.legs)));
   return F.stageRounds(st, clubs).rounds.length;
 }

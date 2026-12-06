@@ -5,7 +5,7 @@ import * as A from './ai.js';
 import { ASKS, MOMENTS, answerText, askOf, emptyPlan } from './asks.js';
 import { Match } from './match.js';
 import { layout, draw, pick } from './pitch.js';
-import { MAX_MOVE, PHASES, drawBoard, moveText, phaseCount, phaseOf, words } from './whiteboard.js';
+import { MAX_MOVE, PHASES, drawBoard, limitText, moveText, phaseCount, phaseOf, words } from './whiteboard.js';
 import * as SD from './stood.js';
 import { downWords } from './formats.js';
 import * as C from './career.js';
@@ -532,8 +532,18 @@ function whiteboard(onphase) {
     const st = await lastStood().catch(() => null);
     if (PHASES.find((p) => p.id === S.phase) !== ph) return;
     const names = oppNames(S.opp), ball = [ph.ball[0], S.ballY?.[ph.id] ?? ph.ball[1]], rings = ringsOf(st, ph, sp[PHASES.indexOf(ph)], t);
+    const spots = sp[PHASES.indexOf(ph)], labels = T.labels(D, t.formation), nameOf = (l) => last(D.byId.get(t.slots[l])?.name ?? l);
+    // the line under the board: what the engine cannot give a man where he is drawn (the offside line, the pitch's edge),
+    // for one man: the one just moved or tapped, else the first drawn man with a limit
+    const limits = () => [focus, S.manSel, ...Object.keys(t.board)].filter((l) => l && t.board[l]?.[ph.id] && labels.includes(l)).map((l) => {
+      const s = spots[labels.indexOf(l)], d = t.board[l][ph.id].map((v) => Math.max(-MAX_MOVE, Math.min(MAX_MOVE, v)));
+      const why = limitText(ph, [Math.max(1, Math.min(101, s[0] + d[0])), Math.max(1.2, Math.min(66.8, s[1] + d[1]))], spots, ball, d, t.board[l]);
+      return why && `${nameOf(l)}: ${why}`;
+    }).find(Boolean) ?? '';
+    const lim = h('p.hint.limit', { 'aria-live': 'polite' });
+    const say = (text) => { lim.textContent = text; lim.hidden = !text; };
     drawBoard(svg, ph, {
-      spots: sp[PHASES.indexOf(ph)], me: men(t), them: men(S.opp), board: t.board, plan: t.plan, instr: t.instr, ball, selected: S.manSel, stood: rings,
+      spots: sp[PHASES.indexOf(ph)], me: men(t), them: men(S.opp), board: t.board, plan: t.plan, instr: t.instr, ball, selected: S.manSel, stood: rings, say: (why, l) => say(why && `${nameOf(l)}: ${why}`),
       onselect: (l) => { S.manSel = S.manSel === l ? null : l; paint(l); },
       onmove: (l, d) => {
         const b = (t.board[l] ??= {});
@@ -545,11 +555,12 @@ function whiteboard(onphase) {
       onball: ph.corner ? null : (y) => { (S.ballY ??= {})[ph.id] = Math.round(y); paint(); },
     });
     if (focus) svg.querySelector(`[data-man="${focus}"]`)?.focus({ preventScroll: true });
-    const nameOf = (l) => last(D.byId.get(t.slots[l])?.name ?? l);
+    say(limits());
     const w = words(ph, { plan: t.plan, instr: t.instr, board: t.board, nameOf, theirName: (v) => names[v]?.[1] ?? 'their man' });
     const here = Object.keys(t.board).filter((l) => t.board[l][ph.id]);
     cap.replaceChildren(
       ph.move !== undefined ? h('p.hint', {}, S.manSel && TOUCH() ? `Now drag ${nameOf(S.manSel)} to where you want him; tap him again to let go.` : w.moved.length ? '' : TOUCH() ? 'Tap a man, then drag him to where you want him. Drag the ball sideways to see them slide.' : 'Drag a man to where you want him. Drag the ball sideways to see them slide.') : h('p.hint', {}, 'Where they stand here follows from what you ask.'),
+      lim,
       ...here.map((l) => h('p.moved', {}, h('b', {}, nameOf(l)), ` ${moveText(t.board[l][ph.id])}`, h('button', { 'aria-label': `Put ${nameOf(l)} back`, onclick: () => { delete t.board[l][ph.id]; if (!Object.keys(t.board[l]).length) delete t.board[l]; if (S.manSel === l) S.manSel = null; keep(); paint(); } }, 'Put back'))),
       ...(here.length < 2 ? [] : [h('button', { onclick: () => { for (const l of here) { delete t.board[l][ph.id]; if (!Object.keys(t.board[l]).length) delete t.board[l]; } S.manSel = null; keep(); paint(); } }, 'Put all back')]),
       rings ? h('p.hint.stood', {}, h('i', { 'aria-hidden': 'true' }), `Grey rings: where each man stood on average in the last match (v ${st.opp}) with the ball in this part of the pitch.`) : '');
@@ -722,7 +733,7 @@ function warmNow() {
 /** Kick-off with an injured man in the matchday squad: say who, and let the coach fill the gaps or pick himself. */
 function injuredDialog(c) {
   const gone = C.unfit(D, c), close = () => ov.remove();
-  const list = h('p', {}, `${gone.map((g) => `${D.byId.get(g.id).name} (${g.at === 'bench' ? 'bench' : g.at}): ${C.injuryName(c.players[g.id].inj.k)}`).join('; ')}.`);
+  const list = h('p', {}, `${gone.map((g) => `${D.byId.get(g.id).name} (${g.at === 'bench' ? 'bench' : g.at}): ${g.away ? `away with ${g.away}` : C.injuryName(c.players[g.id].inj.k)}`).join('; ')}.`);
   const bar = h('div.bar.wrap', {},
     h('button.go', { onclick: () => {
       const swaps = C.fillGaps(D, c);
@@ -733,8 +744,8 @@ function injuredDialog(c) {
     } }, 'Fill the gaps with fit men'),
     h('button', { onclick: () => { close(); go('team'); } }, 'Pick the team myself'),
     h('button', { onclick: close }, 'Cancel'));
-  const title = h('h2', {}, `${gone.length > 1 ? `${gone.length} men are` : 'A man is'} injured and cannot play`);
-  const ov = h('div.overlay', { role: 'dialog', 'aria-label': 'Injured men' }, h('div.sheet', {}, title, list, bar));
+  const title = h('h2', {}, `${gone.length > 1 ? `${gone.length} men are` : 'A man is'} ${gone.every((g) => g.away) ? 'away' : gone.some((g) => g.away) ? 'injured or away' : 'injured'} and cannot play`);
+  const ov = h('div.overlay', { role: 'dialog', 'aria-label': 'Men who cannot play' }, h('div.sheet', {}, title, list, bar));
   document.body.append(ov);
 }
 
@@ -1103,6 +1114,8 @@ function condCard(c, p, alone = true) {
   return h('div.cond', {},
     growthCard(c, p, alone),
     ps.inj && h('p.notice', {}, `Injured: ${C.injuryName(ps.inj.k)}, out ${ps.inj.back} from ${C.dateText(ps.inj.day)}.${f?.players[p.id]?.inj ? '' : ' Fit again by match day.'}`),
+    C.dutyText(ps, c.day) && h('p.notice', {}, `${C.dutyText(ps, c.day)}.${nf && C.away(ps, nf.day) ? ' He misses the next match.' : ''}`),
+    C.lagDays(ps, c.day) > 0 && h('p', {}, `Jet lag from his flight back: about ${plural(C.lagDays(ps, c.day), 'day')} until his body clock catches up, a little off his legs until then.`),
     risk && h('p', {}, 'Injury risk at kick-off: ', h(`b.band-${RISK[risk.band]}`, {}, risk.band), risk.causes.length ? ` (${risk.causes.join('; ')})` : '', '.'),
     past.length > 0 && h('p', {}, `Earlier injuries with you: ${past.map((x) => `${C.injuryName(x.k)} ${C.dateText(x.day).replace(/^\w+ /, '')}, ${plural(x.days, 'day')} out`).join('; ')}.`),
     h('p', {}, 'Fresh ', h(`b.band-${now.band}`, {}, `${now.pct}%`), ' now', ko && [', ', h(`b.band-${ko.band}`, {}, `${ko.pct}%`), ' at kick-off'], `. ${cap(C.SHARP[C.sharpIdx(ps.sharp)])}, fitness ${C.fitWord(ps.fit)}.`),
@@ -1190,8 +1203,9 @@ function injuryList(c) {
 function unfitNotice(c, players) {
   const gone = C.unfit(D, c, c.team, players);
   if (!gone.length) return null;
-  const who = gone.map((g) => `${D.byId.get(g.id).name} (${g.at === 'bench' ? 'bench' : g.at})`);
-  return [h('p.notice', {}, `${who.join(', ')} ${gone.length > 1 ? 'are' : 'is'} injured${players !== c.players ? ' on match day' : ''} and cannot play.`),
+  const say = (list, what) => list.length && `${list.map((g) => `${D.byId.get(g.id).name} (${g.at === 'bench' ? 'bench' : g.at})`).join(', ')} ${list.length > 1 ? 'are' : 'is'} ${what}`;
+  const hurt = say(gone.filter((g) => !g.away), 'injured'), out = gone.filter((g) => g.away), away = say(out, out.length > 1 ? 'away with their countries' : 'away with his country');
+  return [h('p.notice', {}, `${[hurt, away].filter(Boolean).join('; ')}${players !== c.players ? ' on match day' : ''}, and cannot play.`),
     h('div.bar.wrap', {}, h('button', { onclick: () => fillUnfit(c, players) }, 'Fill the gaps with fit men'), h('button', { onclick: () => go('team') }, 'Pick the team myself'))];
 }
 function fillUnfit(c, players = c.players) {
@@ -1243,6 +1257,12 @@ function weekTable(c) {
     h('p.hint', {}, `${g <= 5 ? `With ${plural(g, 'day')} between the matches there is little room to train, so the week types differ little. ` : ''}The last two days stay light in every week type, so the legs on match day hardly move; what moves them is resting a man. The week type moves drill time, sharpness, fitness and the risk in training.`),
   ];
 }
+/** The men away with their countries in the days before the match: they train with them, not with you. */
+function awayNotice(c, nf) {
+  const out = C.squadOf(D, c).filter((p) => { const u = c.players[p.id]?.duty; return u && u.from <= nf.day && u.back > c.day + 1; });
+  if (!out.length) return null;
+  return h('p.hint', {}, `Away with their countries, so not in these sessions: ${out.map((p) => `${p.name} (${C.dutyText(c.players[p.id], Math.max(c.day + 1, c.players[p.id].duty.from)).replace(/^Away with /, '')})`).join('; ')}.`);
+}
 function planWeek(c, nf) {
   const g = nf.day - c.day, Tm = C.TEMPLATES[c.template] ?? C.TEMPLATES.balanced, days = C.daysOf(g, Tm), f = C.forecast(D, c), now = C.teamFam(D, c), w = C.weights(c.team), focus = C.focusOf(D, c);
   const set = (fn) => () => { fn(); saveCareer(); render(); };
@@ -1261,6 +1281,7 @@ function planWeek(c, nf) {
     h('div.chips', { role: 'group', 'aria-label': 'Training week' }, Object.entries(C.TEMPLATES).map(([k, t]) => h(`button${c.template === k ? '.on' : ''}`, { 'aria-pressed': String(c.template === k), onclick: set(() => { c.template = k; }) }, t.name))),
     h('p.hint', {}, Tm.say),
     h('div.days', {}, shown, h('div.day.md', {}, h('span', {}, C.dateText(nf.day)), h('b', {}, `Match, ${nf.hour}:00`), bar(1))),
+    awayNotice(c, nf),
     h('p.hint', {}, `Bars: each session's running, a match being the full bar.${days[0] === 'rec' ? ` The day after ${nf.n ? 'a match' : 'the last pre-season friendly'} the men who played recover; the others make up the running they missed.` : ''}`),
     weekTable(c),
     Tm.spread === 'plan' ? h('p.hint', {}, 'Match prep spreads the drill time over every principle your plan uses.') : [
@@ -1471,6 +1492,8 @@ function januaryCard(c) {
 const nextButton = (c) => h('div.bar.wrap', {}, h('button.go', { onclick: () => { const moving = Boolean(c.move); C.nextSeason(D, c); Object.assign(S, { opp: null, match: null, matchFid: null, after: null, open: null, sopen: null, winOpen: null }); if (moving) return openCareer(c); saveCareer(); drawRecord(); render(); scrollTo(0, 0); } }, c.move ? `Start at ${c.move.club}` : 'Start the next season'));
 function squadList(c) {
   const f = C.forecast(D, c), plan = c.phase === 'plan', rest = new Set(c.rest.map(Number));
+  // a man away with his country for part of the days before the match trains with them, so there is nothing to rest
+  const nfDay = C.nextFixture(c)?.day ?? c.day, awayWeek = (ps) => Boolean(ps.duty && ps.duty.from <= nfDay && ps.duty.back > c.day);
   const labels = T.labels(D, c.team.formation), xi = labels.map((l) => c.team.slots[l]), bench = c.team.bench.filter(Boolean);
   const rank = (id) => (xi.includes(id) ? xi.indexOf(id) : bench.includes(id) ? 11 + bench.indexOf(id) : 99);
   // the injury risk shows only when it is up, with its band; the card says why
@@ -1485,8 +1508,9 @@ function squadList(c) {
     return h(`div.srow${open ? '.open' : ''}`, {},
       h('button.link.sname', { 'aria-expanded': String(open), onclick: () => { S.open = open ? null : p.id; render(); } }, h('b', {}, p.name), h('small', {}, [m, r].filter(Boolean).join(', '))),
       ps.inj ? h('span.scond', {}, h('b.band-rest', {}, 'Injured'), `: ${C.injuryName(ps.inj.k)}, back in ${ps.inj.back}`)
-        : h('span.scond', {}, h(`b.band-${now.band}`, {}, `${now.pct}%`), ko.pct !== now.pct && [' to ', h(`b.band-${ko.band}`, {}, `${ko.pct}%`)], `, ${C.SHARP[C.sharpIdx(ps.sharp)]}`, ps.fit < 0.99 ? `, fitness ${C.fitWord(ps.fit)}` : '', `, your game ${gameGrade(c, ps)}`, risk(p.id), mood(c, p.id)),
-      plan && !ps.inj && h(`button.rest${rest.has(p.id) ? '.on' : ''}`, { 'aria-pressed': String(rest.has(p.id)), onclick: () => { c.rest = rest.has(p.id) ? c.rest.filter((id) => Number(id) !== p.id) : [...c.rest, p.id]; saveCareer(); render(); } }, rest.has(p.id) ? 'Resting' : 'Rest'),
+        : C.away(ps, c.day) ? h('span.scond', {}, h('b.band-rest', {}, 'Away'), `: ${C.dutyText(ps, c.day).replace(/^Away with /, 'with ')}`)
+        : h('span.scond', {}, h(`b.band-${now.band}`, {}, `${now.pct}%`), ko.pct !== now.pct && [' to ', h(`b.band-${ko.band}`, {}, `${ko.pct}%`)], `, ${C.SHARP[C.sharpIdx(ps.sharp)]}`, ps.fit < 0.99 ? `, fitness ${C.fitWord(ps.fit)}` : '', C.lagDays(ps, c.day) ? `, jet lag (${plural(C.lagDays(ps, c.day), 'day')})` : '', `, your game ${gameGrade(c, ps)}`, risk(p.id), mood(c, p.id), C.dutyText(ps, c.day) ? `; ${C.dutyText(ps, c.day).replace(/^Called/, 'called')}` : ''),
+      plan && !ps.inj && !awayWeek(ps) && h(`button.rest${rest.has(p.id) ? '.on' : ''}`, { 'aria-pressed': String(rest.has(p.id)), onclick: () => { c.rest = rest.has(p.id) ? c.rest.filter((id) => Number(id) !== p.id) : [...c.rest, p.id]; saveCareer(); render(); } }, rest.has(p.id) ? 'Resting' : 'Rest'),
       open && condCard(c, p));
   };
   const sq = C.squadOf(D, c).filter((p) => c.players[p.id]).sort((a, b) => rank(a.id) - rank(b.id) || b.level - a.level), on = sq.filter((p) => rank(p.id) < 99), off = sq.filter((p) => rank(p.id) === 99);

@@ -9,6 +9,7 @@ import * as SE from './season.js';
 import * as F from './formats.js';
 import * as K from './cup.js';
 import * as J from './jobs.js';
+import * as I from './intl.js';
 
 export const SCHEMA = 6; // 2: injuries (stage 1); 3: confidence, trust, promises and the board (stage 2); 4: seasons that change the squad (stage 3a); 5: transfers, loans and the windows (stage 3b); 6: real formats, cups, offers and chemistry (stage 3c); load() migrates 1-5
 export const SLOTS = [1, 2, 3];
@@ -82,7 +83,9 @@ export const LEAGUES = {
   'Ligue 1': { start: '2026-08-22', end: '2027-05-29' },
   'Pro League': { start: '2026-07-25', end: '2027-05-16', note: 'Start date assumed.' }, // end E
   'Primeira Liga': { start: '2026-08-08', end: '2027-05-16', note: 'Start date assumed.' }, // end E
-  'Brasileirão': { start: '2027-01-27', end: '2027-12-01' }, // P (research/11 4.4; its 41-day pause for the Women's World Cup is left out)
+  // P (research/11 4.4): no round in FIFA's windows, and 41 days off in 2027 for the Women's World Cup in Brazil (24 June to
+  // 25 July); the 41 days are E, 21 June to 31 July, ending a week after the final
+  'Brasileirão': { start: '2027-01-27', end: '2027-12-01', breaks: [[621, 731, 2027, "the Women's World Cup break"]] },
   Eredivisie: { start: '2026-08-08', end: '2027-05-16', note: 'Start date assumed.' }, // end E
   'Liga Profesional': { start: '2027-01-23' },
   MLS: { start: '2027-02-20', breaks: [[1213, 206]] }, // the winter break of the July-to-May seasons from 2027/28 (P: mid December to early February; the days E)
@@ -109,7 +112,8 @@ export const LEAGUES = {
 export function breakOf(c, from, to) {
   if (to - from < 10) return null;
   const hit = (on) => { for (let d = from + 1; d < to; d++) if (on(d)) return true; return false; };
-  return hit((d) => SE.inRanges(d, LEAGUES[c.league]?.breaks ?? [])) ? 'winter break' : hit((d) => SE.inWindow(d)) ? 'international break' : 'a round off';
+  const br = (LEAGUES[c.league]?.breaks ?? []).find((b) => hit((d) => SE.inRanges(d, [b])));
+  return br ? br[3] ?? 'winter break' : hit((d) => SE.inWindow(d)) ? 'international break' : 'a round off';
 }
 /** Club strength for the other matches: the usual eleven's mean level against the league's, in units of the spread of
  * its players' levels (so a league's expected goals stay near the engine's 2.8 a match). */
@@ -528,7 +532,9 @@ export const strongest = (rank, n) => `the ${rank === 1 ? '' : `${ordinal(rank)}
 
 // ---------- what the coach sees (research section 5: coarse, but what the model uses) ----------
 export const freshAt = (ps, t) => 1 - ps.d * Math.exp(-Math.max(0, t - ps.at) / 44.7);
-export const physOf = (ps, t) => freshAt(ps, t) * (1 - 0.03 * (1 - ps.sharp)) * (0.94 + 0.06 * ps.fit);
+// jet lag: up to LAG of his condition on the day he lands, gone when his body clock has caught up (E: no published effect
+// size on match play, research 6; sized as the smallest of the other states, sharpness at 3%)
+export const physOf = (ps, t) => freshAt(ps, t) * (1 - 0.03 * (1 - ps.sharp)) * (0.94 + 0.06 * ps.fit) * (1 - LAG * lagLeft(ps, t));
 export const freshShown = (f) => { const pct = Math.min(100, Math.round(f * 20) * 5); return { pct, band: pct >= 95 ? 'ready' : pct >= 90 ? 'monitor' : 'rest' }; };
 export const SHARP = ['sharp', 'needs a game', 'lacking match rhythm', 'rusty'];
 export const sharpIdx = (s) => (s >= 0.8 ? 0 : s >= 0.55 ? 1 : s >= 0.3 ? 2 : 3);
@@ -631,15 +637,212 @@ function dayStep(ps, day, slot, T, per, rested) {
 function runDays(c, nf, T, per, rest, players = c.players, D = null) {
   const g = nf.day - c.day, slots = daysOf(g, T);
   for (let i = 1; i <= g; i++) {
-    const day = c.day + i;
+    const day = c.day + i, home = [];
+    if (D) intlDay(D, c, day);
     for (const [id, ps] of Object.entries(players)) {
       if (ps.inj && day >= ps.inj.until) heal(D, c, id, ps, day);
+      if (ps.lag && day >= ps.lag.until) delete ps.lag;
+      if (ps.duty && day >= ps.duty.from && day < ps.duty.back) { dutyDay(D, c, id, ps, day, home); continue; }
+      if (ps.duty && day >= ps.duty.back) backHome(D, c, id, ps, day, home);
       const kind = dayStep(ps, day, i < g ? slots[i - 1] : null, T, per, rest.has(id));
       if (D && kind) trainingRoll(D, c, id, ps, day, kind, T);
     }
+    if (D && home.length) homeWords(D, c, home, day);
   }
-  // a winter break ends with a camp and friendlies, as pre-season does (E)
-  if (g >= CAMP) for (const ps of Object.values(players)) if (!ps.inj) ps.sharp = Math.max(ps.sharp, 0.8);
+  // a winter break ends with a camp and friendlies, as pre-season does (E); not for a man still away
+  if (g >= CAMP) for (const ps of Object.values(players)) if (!ps.inj && !ps.duty) ps.sharp = Math.max(ps.sharp, 0.8);
+}
+
+// ---------- international duty (v1.1 row 8: intl.js; research/11-international-breaks.md) ----------
+/** Away with his national team on this day. */
+export const away = (ps, day) => Boolean(ps?.duty && day >= ps.duty.from && day < ps.duty.back);
+/** A man the coach cannot pick on a day: injured, or away. */
+export const outOn = (ps, day) => Boolean(ps?.inj) || away(ps, day);
+const LAG = 0.03;
+/** What is left of his jet lag at hour t, 1 the day he lands to 0. */
+export const lagLeft = (ps, t) => (ps?.lag ? Math.min(1, Math.max(0, (ps.lag.until * 24 + 10 - t) / (ps.lag.days * 24))) : 0);
+/** Days of jet lag left on a day, rounded up (0 for none). */
+export const lagDays = (ps, day) => (ps?.lag && day < ps.lag.until ? Math.ceil(ps.lag.until - day) : 0);
+/** His international duty in a few words for the squad line, his card and the week (null for none). Before a
+ * tournament team goes out its day back is not known yet. */
+export function dutyText(ps, day) {
+  const u = ps?.duty;
+  if (!u || day >= u.back) return null;
+  const T = u.tour && I.TOURNEYS.find((t) => t.key === u.tour), at = T ? ` at the ${T.name}` : '';
+  const back = T && !u.told ? 'back three or four weeks after their last match' : `back for training ${dateText(u.back)}`;
+  return day < u.from ? `Called up by ${u.team}${at}: leaves ${dateText(u.from)}, ${back}` : `Away with ${u.team}${at}, ${back}`;
+}
+const NO_DRILLS = [0, 0, 0, 0, 0, 0];
+/** Every nation's men at the game's clubs, best first: {id, g (keeper, defender, midfielder, forward), lv, age, out}.
+ * out(ps): one of the coach's men the nation cannot call (injured on the call-up day). */
+function nationsOf(D, c, out) {
+  const by = {}, seen = new Set();
+  const add = (p) => {
+    if (!p || seen.has(p.id)) return;
+    seen.add(p.id);
+    const nat = I.natOf(p.nat), club = nat && clubOf(D, c, p.id);
+    if (!club || !D.club.has(club)) return;
+    const ps = c.players[p.id];
+    (by[nat] ??= []).push({ id: p.id, g: I.GROUP[p.role] ?? 'FW', lv: levelOf(D, c, p.id), age: devAge(c, p), out: Boolean(ps && out(ps)) });
+  };
+  for (const p of D.players) add(p);
+  for (const p of c.made ?? []) add(p);
+  for (const list of Object.values(by)) list.sort((a, b) => b.lv - a.lv);
+  return by;
+}
+/** Each nation's squad for window W (and at a tournament, how far its team goes), named from the men at the game's
+ * clubs; the save keeps each nation's squad to carry over. Returns {nat: {went, named, pulled, u21, hurt, t, n}} for
+ * the nations of the coach's men. only: the tournaments' nations alone (the summer, when the club is on holiday). */
+export function nationSquads(D, c, W, out, only = false, all = false) {
+  const by = nationsOf(D, c, out), mem = (c.intl ??= { last: null, sq: {} }), str = {}, tours = {}, res = {}, mine = (id) => Boolean(c.players[id]);
+  for (const [nat, men] of Object.entries(by)) str[nat] = I.strengthOf(men.map((m) => m.lv));
+  if (W.tour) for (const T of I.TOURNEYS) if (T.from === W.a) {
+    const teams = I.entrants(T, str), r = I.playTourney(T, teams, str, (k) => dice(c, `cup${T.key}:${W.id}:${k}`));
+    for (const k of teams) tours[k] = { T, ...r[k] };
+  }
+  for (const [nat, men] of Object.entries(by)) {
+    const t = tours[nat] ?? null;
+    if (only && !t) continue;
+    const n = I.sizeOf(W, Boolean(t)), u = (k) => dice(c, `nt:${W.id}:${nat}:${k}`), prev = mem.sq[nat] ? new Set(mem.sq[nat]) : null, sq = I.pickSquad(men, n, prev, u);
+    mem.sq[nat] = sq.named;
+    if (!all && !men.some((m) => mine(m.id))) continue;
+    const gone = new Set([...sq.went, ...sq.pulled]), u21 = t ? [] : I.pickU21(men.filter((m) => !gone.has(m.id)), nat);
+    // his own injured men the nation would have named fit
+    const hurt = men.some((m) => m.out && mine(m.id)) ? I.pickSquad(men.map((m) => ({ ...m, out: false })), n, prev, u).named.filter((id) => mine(id) && men.find((m) => m.id === id).out) : [];
+    res[nat] = { ...sq, u21, hurt, t, n, men };
+  }
+  mem.last = W.id;
+  return res;
+}
+/** The duty a call-up gives one of his men: where, the days away, his team's match days, whether he is in its eleven
+ * (most of the minutes), the squad's size, and the jet lag he brings home. */
+function dutyOf(D, c, nat, r, id, W, u21 = false) {
+  const same = I.sameConf(nat, c.league), list = u21 ? r.u21 : r.went, gk = (x) => who(D, x)?.role === 'GK', lv = (x) => r.men.find((m) => m.id === x)?.lv ?? 0;
+  const base = { nat, team: `${I.natName(nat)}${u21 ? ' Under-21s' : ''}`, top: I.topEleven(list, lv, gk).has(id), k: u21 ? 23 : r.n, same, mins: 0, caps: 0 };
+  if (r.t) return { ...base, from: r.t.T.from, back: r.t.days.at(-1) + I.restAfter(r.t.stage), games: r.t.days, tour: r.t.T.key, stage: r.t.stage, lag: 0 };
+  return { ...base, from: W.a, back: I.backDay(W, same), games: W.games, lag: I.jetLag(nat, c.league).days, u21 };
+}
+/** "Saka, Rice and Madueke (England); Saliba (France)". */
+function byNation(D, list) {
+  const g = {};
+  for (const [id, team] of list) (g[team] ??= []).push(surname(who(D, id)?.name ?? '?'));
+  return Object.entries(g).map(([team, n]) => `${n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n.at(-1)}` : n[0]} (${team})`).join('; ');
+}
+/** A day of the coach's real calendar: FIFA's notice comes 15 days before a window, and the nations name their men. A
+ * window after his season's last match is the summer's (nextSeason). */
+function intlDay(D, c, day) {
+  const last = c.season.rounds.at(-1)?.day ?? day;
+  for (const W of I.windowsNear(day)) {
+    if (day < W.a - I.NOTICE || day >= W.a || (c.intl?.last ?? -1) >= W.id || W.a > last) continue;
+    const res = nationSquads(D, c, W, (ps) => Boolean(ps.inj)), went = [], u21 = [], pulled = [], hurt = [], tour = [];
+    for (const [nat, r] of Object.entries(res)) {
+      const name = I.natName(nat);
+      for (const id of r.went) if (c.players[id]) { c.players[id].duty = dutyOf(D, c, nat, r, id, W); (r.t ? tour : went).push([id, r.t ? `${name}, ${r.t.T.name}` : name]); }
+      for (const id of r.u21) if (c.players[id]) { c.players[id].duty = dutyOf(D, c, nat, r, id, W, true); u21.push([id, name]); }
+      for (const id of r.pulled) if (c.players[id]) pulled.push([id, name]);
+      for (const id of r.hurt) hurt.push([id, name]);
+    }
+    c.intl.log = [...(c.intl.log ?? []), { w: W.id, went: went.length, u21: u21.length, tour: tour.length, pulled: pulled.length, hurt: hurt.length }].slice(-12);
+    const when = `${dateText(W.a)} to ${dateText(W.b)}`, backs = [...new Set([...went, ...u21].map(([id]) => c.players[id].duty.back))].sort((a, b) => a - b);
+    const text = went.length + u21.length + tour.length === 0 ? `None of your men ${pulled.length + hurt.length ? 'leaves' : 'is called up'} for the international break (${when}).`
+      : `${tour.length && !went.length && !u21.length ? 'Called up for the summer tournaments' : `International call-ups for ${when}`}: ${[went.length && byNation(D, went), u21.length && `under-21s ${byNation(D, u21)}`, tour.length && byNation(D, tour)].filter(Boolean).join('; ')}.`;
+    const why = [
+      went.length + u21.length && `They leave on ${dateText(W.a)} for up to ${W.games.length} matches and are back for training on ${backs.map((d) => dateText(d)).join(' or ')}${backs.length > 1 ? ' (a day later for those flying home from another continent)' : ''}.`,
+      tour.length && `The tournament men leave on ${dateText(W.a)} and come back three weeks after their team's last match, four after a semi-final or the final.`,
+      pulled.length && `${byNation(D, pulled)} ${pulled.length > 1 ? 'were' : 'was'} named but pulled out, and ${pulled.length > 1 ? 'stay' : 'stays'} with you.`,
+      hurt.length && `${byNation(D, hurt)} would have been called but ${hurt.length > 1 ? 'are' : 'is'} injured.`,
+      'FIFA\'s rules give the clubs 15 days\' notice and make them let the men go.',
+    ].filter(Boolean).join(' ');
+    event(c, text, why, day);
+  }
+}
+/** One day away: a match (his minutes from his place in the squad), a session with them, or rest and travel after
+ * the last match. National team matches and sessions carry the club's injury rates (P, research 6: 30.3 and 6.5 an
+ * hour in a thousand against the club's 30.5 and 5.8), rolled only on the real days. home: who comes back early. */
+function dutyDay(D, c, id, ps, day, home) {
+  const u = ps.duty, T = TEMPLATES.balanced;
+  if (day === u.from && D && ps.inj) { // hurt between the call-up and the Monday: he stays
+    event(c, `${who(D, id).name} stays: injured, he cannot join ${u.team}.`, 'His national team is told; he is treated here.', day);
+    delete ps.duty;
+    dayStep(ps, day, null, T, NO_DRILLS, false);
+    return;
+  }
+  if (u.games.includes(day) && !ps.inj) {
+    dayStep(ps, day, null, T, NO_DRILLS, false);
+    const min = I.minutesIn(u.top, ps.gk, u.k, dice(c, `ntm:${id}:${day}`));
+    ps.lm = min;
+    if (!min) return;
+    const x = (min / 90) * (ps.gk ? GK_LOAD : 1);
+    addLoad(ps, day * 24 + 22, 0.15 * x);
+    ps.pend += x;
+    if (min >= 45) ps.hd.push(day);
+    ps.sharp = Math.min(1, ps.sharp + (0.12 * min) / 90);
+    Object.assign(ps, { last: day, idle: 0 });
+    u.mins += min; u.caps++;
+    if (D && dutyRoll(D, c, id, ps, day, 'ma', min / 60, `playing for ${u.team} on ${weekday(day)}`)) sentHome(u, day, home, id);
+    return;
+  }
+  // the Monday they travel; the eve of a match activation; the day after one recovery; the rest light sessions; after
+  // the last match rest and the trip home (E)
+  const last = u.games.at(-1) ?? u.from, slot = ps.inj || day === u.from || day >= last ? null : u.games.includes(day + 1) ? 'activation' : u.games.includes(day - 1) ? 'rec' : 'light';
+  const kind = dayStep(ps, day, slot, T, NO_DRILLS, false);
+  if (D && kind && dutyRoll(D, c, id, ps, day, 'tr', HOURS[kind], `in training with ${u.team} on ${weekday(day)}`)) sentHome(u, day, home, id);
+  // a tournament team out: the words the day after its last match
+  if (D && u.tour && day === last + 1 && !u.told) { u.told = true; home.push({ id, out: true }); }
+}
+/** Hurt on duty: sent home the next day (two from another continent). */
+function sentHome(u, day, home, id) { u.back = Math.min(u.back, day + (u.same ? 1 : 2)); u.hurt = true; }
+function dutyRoll(D, c, id, ps, day, set, hours, where) {
+  const rates = hazards(ps, ageNow(D, c, id), set, day), sum = rates.reduce((s, [, r]) => s + r, 0);
+  if (rand(c) >= 1 - Math.exp(-sum * hours)) return false;
+  injure(D, c, id, ps, day, draw(c, ps, rates, day, set), where, causesOf(D, c, id, ps, day, set));
+  return true;
+}
+/** Back at the club: his jet lag starts (none after a tournament's weeks off); a tournament's weeks off cost what the
+ * summer off costs everyone (E: nextSeason's .045 of fitness). */
+function backHome(D, c, id, ps, day, home) {
+  const u = ps.duty;
+  delete ps.duty;
+  if (u.lag > 0) ps.lag = { until: u.back + u.lag, days: u.lag };
+  if (u.tour && !u.summer) ps.fit = Math.max(0, ps.fit - 0.045);
+  if (D) home.push({ id, u });
+}
+/** Who is back today, and the tournament teams that went out, in words. */
+function homeWords(D, c, home, day) {
+  const back = home.filter((x) => x.u), out = home.filter((x) => x.out);
+  if (back.length) {
+    const say = back.map(({ id, u }) => `${surname(who(D, id).name)} (${u.team}${u.tour ? `, ${I.TOURNEYS.find((t) => t.key === u.tour).name}` : ''}: ${u.caps ? `${plural(u.caps, 'match', 'matches')}, ${u.mins} minutes` : 'no minutes'}${u.hurt ? ', sent home injured' : ''}${u.lag > 0 ? `, jet lag for ${plural(Math.ceil(u.lag), 'day')}` : ''})`);
+    const lag = back.some(({ u }) => u.lag > 0);
+    event(c, `Back from international duty: ${say.join('; ')}.`, `Back for training on ${dateText(day)}.${lag ? ' Jet lag: about a day for each time zone flown east, half a day for each flown west; it costs a little of their legs until their body clock catches up.' : ''}`, day);
+  }
+  const teams = {};
+  for (const { id } of out) { const u = c.players[id]?.duty; if (u) (teams[`${u.team}|${u.tour}`] ??= []).push([id, u]); }
+  for (const men of Object.values(teams)) {
+    const [, u] = men[0], and = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs[0]), backs = [...new Set(men.map(([, v]) => v.back))].sort((a, b) => a - b);
+    event(c, `${u.team} ${I.stageWords(u.stage).replace(/^out/, 'are out')} at the ${I.TOURNEYS.find((t) => t.key === u.tour).name}: ${and(men.map(([id]) => who(D, id).name))} ${men.length > 1 ? 'are' : 'is'} back for training on ${backs.map((d) => dateText(d)).join(' or ')}.`,
+      `${men.map(([id, v]) => `${surname(who(D, id).name)}: ${v.caps ? `${plural(v.caps, 'match', 'matches')}, ${v.mins} minutes` : 'no minutes'}`).join('; ')}. After a tournament the men get three weeks off, four after a semi-final or the final.`, day);
+  }
+}
+/** The summer's tournaments for a club on holiday through them (a league that ends in May): who went, how far his
+ * team got, the weeks off after it and the pre-season he misses (E: pre-season is the six weeks before the first
+ * round; sharpness from .3 to the others' .8 and fitness as much of the summer's gain as the share he did). */
+function summerIntl(D, c, ended) {
+  const W = I.windowsNear(ended).find((w) => w.tour && w.a > ended && w.a <= c.day);
+  if (!W) return;
+  const res = nationSquads(D, c, W, (ps) => ps.hist.some((h) => h.day <= W.a && h.day + h.days > W.a), true), first = c.season.rounds[0].day, lines = [];
+  for (const [nat, r] of Object.entries(res)) for (const id of r.went) {
+    const ps = c.players[id];
+    if (!ps) continue;
+    const u = dutyOf(D, c, nat, r, id, W);
+    u.games.forEach((day) => { const m = I.minutesIn(u.top, ps.gk, u.k, dice(c, `ntm:${id}:${day}`)); u.mins += m; if (m) u.caps++; });
+    const share = Math.min(1, Math.max(0, (first - u.back) / 42));
+    Object.assign(ps, { sharp: 0.3 + 0.5 * share, fit: Math.max(0, ps.fit - 0.1 * (1 - share)) });
+    if (u.back > c.day) ps.duty = { ...u, from: c.day, games: [], told: true, summer: true };
+    const T = I.TOURNEYS.find((t) => t.key === u.tour);
+    lines.push(`${who(D, id).name} played for ${u.team} at the ${T.name} (${I.stageWords(u.stage)}, ${u.caps ? `${plural(u.caps, 'match', 'matches')}` : 'no minutes'}) and is back for training on ${dateText(u.back)}${share < 1 ? `, missing ${share <= 0 ? 'all six weeks' : `${plural(Math.round(42 * (1 - share)), 'day')} of the six weeks`} of pre-season` : ''}`);
+  }
+  c.intl.log = [...(c.intl.log ?? []), { w: W.id, went: 0, u21: 0, tour: lines.length, pulled: 0, hurt: 0, summer: true }].slice(-12);
+  if (lines.length) event(c, `The summer's tournaments: ${lines.join('; ')}.`, 'After a tournament the men get three weeks off, four after a semi-final or the final, so they come back short of sharpness and fitness, and miss that much of pre-season.');
 }
 
 // ---------- injuries (research 4.7; P measured, E ours) ----------
@@ -671,14 +874,16 @@ const LAYOFF = 1.05;
 /** Match injuries are worse than training ones (contact, speed): their lay-offs x1.15 (E), for the measured 21 days
  * against 18. */
 const MATCH_SEV = 1.15;
-/** The season the game does not play: friendlies, internationals (the call-ups are not played yet) and a pre-season of
+/** The season the game does not play: friendlies and a pre-season of
  * double sessions. ECIS measured about 50 injuries a squad (P) on clubs playing about 55 matches; the game now plays
  * the league, the domestic cup and Europe, and on Arsenal's seasons with the Champions League the rates alone give
  * about 40, so every hazard carries this factor (E, sized on careercheck's 30 Arsenal seasons for both of ECIS's
  * numbers, 40-55 injuries a squad and 12-14% of man-days out: 1.65 gave 65 and 15.5%, 1.3 gave 55.5 and 13.5%, 1.25
  * gave 50.3 and 12.2% then 50.1 and 11.9% (the run's other dice moved), 1.15 gave 45.8 and 10.8%; 1.27 sits between the
- * two bands' edges). It was 1.65 before the game played the cup and Europe. */
-const UNSEEN = 1.27;
+ * two bands' edges). It was 1.65 before the game played the cup and Europe. With the internationals played (v1.1 row 8,
+ * their injuries at the same rates) 1.27 gave 52.8 and 12.7%; 1.24 gives 50.9 and 12.4%, back where 1.27 sat before,
+ * and 1.22 gave 50.7 and 12.3%. */
+const UNSEEN = 1.24;
 /** The same hamstring again within two months keeps a man out longer (E, 1.3x). */
 const RECUR = 1.3;
 /** Session length in hours, so a session's exposure (E: 60-90 minutes); the recovery session of the men who played
@@ -869,17 +1074,19 @@ function postMatchRolls(D, c, nf, minutes, rolled) {
 }
 /** The men in the coach's matchday squad who cannot play: [{id, at}] with at a place label or 'bench'. */
 export function unfit(D, c, t = c.team, players = c.players) {
-  const out = [];
-  for (const l of labels(D, t.formation)) if (players[t.slots[l]]?.inj) out.push({ id: t.slots[l], at: l });
-  for (const id of t.bench) if (id && players[id]?.inj) out.push({ id, at: 'bench' });
+  const out = [], day = matchDay(c), no = (id) => outOn(players[id], day), tag = (id) => (players[id]?.inj ? {} : { away: players[id].duty.team });
+  for (const l of labels(D, t.formation)) if (no(t.slots[l])) out.push({ id: t.slots[l], at: l, ...tag(t.slots[l]) });
+  for (const id of t.bench) if (id && no(id)) out.push({ id, at: 'bench', ...tag(id) });
   return out;
 }
+/** The day of the coach's next match (today between matches when there is none): who is away is read on it. */
+const matchDay = (c) => nextFixture(c)?.day ?? c.day;
 /** Fill each injured man's place with the best fit man (a bench man may step up), then the bench from the rest.
  * Returns what changed, [{out, in, at}], for the coach to read: nothing is ever swapped without a word. */
 export function fillGaps(D, c, t = c.team, players = c.players) {
   const gone = unfit(D, c, t, players);
   if (!gone.length) return [];
-  const fitMen = squadOf(D, c).filter((p) => players[p.id] && !players[p.id].inj), bench = t.bench.map((id) => (id && !players[id]?.inj ? id : null)), swaps = [];
+  const day = matchDay(c), fitMen = squadOf(D, c).filter((p) => players[p.id] && !outOn(players[p.id], day)), bench = t.bench.map((id) => (id && !outOn(players[id], day) ? id : null)), swaps = [];
   for (const g of gone) if (g.at !== 'bench') delete t.slots[g.at];
   t.bench = [];
   fillSlots(D, t, fitMen);
@@ -1024,25 +1231,25 @@ export function minutesFrom(meta, setup, mine) {
 /** Poisson goals from club strength, with a home edge of about .28 goals (research 4.3). */
 function poisson(c, lam) { const L = Math.exp(-lam); let k = 0, p = rand(c); while (p > L) { k++; p *= rand(c); } return k; }
 function scoreOf(c, sh, sa, neutral = false, edge = 0.1) { const e = neutral ? 0 : edge; return [poisson(c, 1.4 * Math.exp(0.25 * (sh - sa) + e)), poisson(c, 1.4 * Math.exp(0.25 * (sa - sh) - e))]; }
-const ownStrength = (D, c) => (xiNow(D, c, c.team) - c.season.lv[0]) / c.season.lv[1];
+const ownStrength = (D, c, t = c.team) => (xiNow(D, c, t) - c.season.lv[0]) / c.season.lv[1];
 /** After the coach's match: minutes, freshness, sharpness and familiarity for each man, the rest of the round from
  * club strength, the table, and what changed in words. Applying the same match twice does nothing. */
 /** injured: the eleven's injuries rolled before kick-off that happened (injuryPlan); rolled: the men whose time those
  * dice covered. Everyone else who played gets his dice after the match on his minutes. */
-export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts = null, injured = [], rolled = [] }) {
+export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts = null, injured = [], rolled = [], team = null }) {
   const nf = nextFixture(c);
   if (!nf || c.phase !== 'matchday' || nf.f.s) return false;
   const S = c.season, ctx = ctxOf(D, c);
   // the other matches before kick-off first, so the table and the draw stand as they would
   SE.settle(S, c.club, ctx, nf.day * 24 + nf.hour);
   const before = teamFam(D, c), sharp = sharpNow(c), live = weights(c.team).map((w) => w > 0);
-  const fit = new Set(Object.entries(c.players).filter(([, ps]) => !ps.inj).map(([id]) => id)); // who could play: for trust
+  const fit = new Set(Object.entries(c.players).filter(([, ps]) => !outOn(ps, nf.day)).map(([id]) => id)); // who could play: for trust
   const minutes = { ...min0 };
   nf.f.s = score;
   // a tie level after its last 90 minutes: extra time from club strength (cup.js, E), then a shootout from the men on
   // the pitch and their keeper against the opponent's eleven (cup.js, fitted to published kicks)
   let lvl = SE.levelAfter(S, nf.f), extra = 0, kicks = null;
-  const mine0 = ownStrength(D, c), them = S.str[nf.opp] ?? 0;
+  const mine0 = ownStrength(D, c, team ?? c.team), them = S.str[nf.opp] ?? 0; // team: the sheet simMatch played (its gaps filled)
   if (lvl === 'et') {
     nf.f.et = nf.home ? K.extraTime((l) => poisson(c, l), mine0, them) : K.extraTime((l) => poisson(c, l), them, mine0);
     extra = 30;
@@ -1059,6 +1266,7 @@ export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts =
   together(c, minutes, xiIds(D, c.team), 90 + extra);
   for (const [id, ps] of Object.entries(c.players)) {
     const min = Math.round(minutes[id] || 0);
+    if (away(ps, nf.day)) continue; // his minutes today were for his country (dutyDay)
     ps.lm = min;
     ps.goals += goals[id] || 0;
     if (!min) continue;
@@ -1161,16 +1369,18 @@ function tieWords(D, c, nf) {
 }
 /** League matches still to come for the coach this season (a stage not drawn yet counts). */
 const leagueLeft = (c) => { const S = c.season; return S.stages.some((st) => TABLE_KINDS.has(st.kind) && !st.made) || S.fixtures.some((f) => !f.s && f.tie == null && f.cup == null && !f.eu && (f.h === c.club || f.a === c.club)); };
-/** The coach's own match from club strength, with the eleven on the sheet playing 90 minutes (fast-forward and checks). */
+/** The coach's own match from club strength, with the eleven on the sheet playing 90 minutes, the assistant filling in
+ * for the men who cannot play, and the strength that eleven's (fast-forward and checks). */
 export function simMatch(D, c) {
   if (c.phase === 'plan') train(D, c);
   const nf = nextFixture(c);
   if (!nf || c.phase !== 'matchday') return false;
   // the assistant fills in for the injured on this match's sheet only, and says so; the coach's own sheet stays
   const t = structuredClone(c.team), swaps = fillGaps(D, c, t);
-  if (swaps.length) event(c, `Your assistant filled in for the injured: ${swapText(D, swaps)}.`, 'For this match only: your own team sheet is as you left it.');
+  const gone = unfit(D, c), away = gone.some((g) => g.away), hurt = gone.some((g) => !g.away);
+  if (swaps.length) event(c, `Your assistant filled in for the ${hurt && away ? 'injured and the men away with their countries' : away ? 'men away with their countries' : 'injured'}: ${swapText(D, swaps)}.`, 'For this match only: your own team sheet is as you left it.');
   // a European match on the European scale (EU)
-  const eu = nf.eu, me = eu ? (xiNow(D, c, c.team) - c.season.lv[0]) / EU.sd : ownStrength(D, c), o = (eu ? c.season.eu.str : c.season.str)[nf.opp] ?? 0, xi = xiIds(D, t), minutes = Object.fromEntries(xi.map((id) => [id, 90]));
+  const eu = nf.eu, me = eu ? (xiNow(D, c, t) - c.season.lv[0]) / EU.sd : ownStrength(D, c, t), o = (eu ? c.season.eu.str : c.season.str)[nf.opp] ?? 0, xi = xiIds(D, t), minutes = Object.fromEntries(xi.map((id) => [id, 90]));
   const inj = matchInjuries(D, c, xi), setup = { players: xi.map((id) => ({ id, role: who(D, id).role === 'GK' ? 'GK' : 'X' })), bench: t.bench.filter(Boolean).map((id) => ({ id, role: who(D, id).role === 'GK' ? 'GK' : 'X' })) }, used = new Set(), L = labels(D, t.formation);
   // as the engine would: the best unused bench man comes on at the injured man's minute, five changes at most
   const placeOf = Object.fromEntries(Object.entries(t.slots).filter(([, id]) => id).map(([l, id]) => [id, l]));
@@ -1182,7 +1392,7 @@ export function simMatch(D, c) {
   }
   const score = nf.home ? scoreOf(c, me, o, nf.neutral, eu ? EU.edge : 0.1) : scoreOf(c, o, me, nf.neutral, eu ? EU.edge : 0.1);
   const goals = quickScorers(D, c, placeOf, minutes, score[nf.home ? 0 : 1], `scorer:${c.club}:${c.idx}:${nf.day}`);
-  return applyMatch(D, c, { score, minutes, goals, injured: inj, rolled: xi });
+  return applyMatch(D, c, { score, minutes, goals, injured: inj, rolled: xi, team: t });
 }
 /** A place's scoring: a man's goals a 90 there and the place's usual finishing (P: the Premier League's 2026/27 rounds
  * 1-11 from FPL, our men by their usual place, 306 goals; E: AM and wide midfielders counted as wide men). */
@@ -2728,7 +2938,7 @@ export function nextSeason(D, c) {
   const before = JSON.stringify(c.team.slots), pool = squadOf(D, c).filter((p) => !c.players[p.id].inj);
   fillSlots(D, c.team, pool);
   fillBench(D, c.team, pool);
-  const filled = before !== JSON.stringify(c.team.slots);
+  const filled = before !== JSON.stringify(c.team.slots), ended = c.day;
   c.season = buildSeason(D, c, c.idx, yi + 1);
   c.day = c.season.rounds[0].day - 7;
   c.now = c.day * 24 + 10;
@@ -2757,7 +2967,10 @@ export function nextSeason(D, c) {
     Object.assign(ps, { d: 0, at: c.day * 24, sharp: ps.inj ? ps.sharp : 0.8, fit: Math.min(1, ps.fit - 0.045 + 0.1), used: ps.used.map(() => c.day), last: c.day, idle: 0, lm: 0, min: 0, apps: 0, goals: 0, sw: 0, a: L0, ch: L0, pend: 0, ew: c.day, hd: [] });
     // a summer off: confidence halfway back to normal, minutes counted afresh; trust stays (E)
     Object.assign(ps, { conf: r3(ps.conf / 2), mh: [], drop: null });
+    if (ps.duty && ps.duty.back <= c.day) delete ps.duty; // back over the summer
+    delete ps.lag;
   }
+  summerIntl(D, c, ended);
   Object.assign(c, { phase: 'plan', live: null, rest: [] });
   advance(D, c);
   event(c, `Season ${c.season.label} starts.`, `First match ${dateText(nextFixture(c)?.day ?? c.season.rounds[0].day)}. Your players are a year older and changed over the summer: open a man's card to see how. Six weeks off cost a little of what they knew of your game.${c.season.note ? ` ${c.season.note}` : ''}`);
@@ -2944,6 +3157,29 @@ export function simWeeks(D, c, n = 1) {
   while (k < n && c.phase !== 'season-end' && simMatch(D, c)) k++;
   return k;
 }
+/** A Liga Profesional season saved before 6 Dec 2026 (v1.1 row 8): Argentina's 2027 league became one table of 30 cut in
+ * two (formats.js), and the old two zones' stages can no longer be drawn. Each table stage not yet made becomes the next
+ * rounds of one round robin, as many as its dates (so the calendar stands), and its play-offs the table's top 16; a
+ * stage already made plays on as it was. */
+function argOld(S) {
+  if (S?.league !== 'Liga Profesional' || !S.stages?.some((st) => !st.made && st.zones === 'arg')) return;
+  const done = new Set();
+  let at = 0;
+  for (const st of S.stages) {
+    if (!TABLE_KINDS.has(st.kind)) continue;
+    const n = st.slots.length;
+    if (!st.made && st.zones === 'arg') {
+      Object.assign(st, { kind: 'rr', part: [at, at + n] });
+      for (const k of ['zones', 'inter', 'flip']) delete st[k];
+      done.add(st.t);
+    }
+    at += n;
+  }
+  for (const st of S.stages) if (st.kind === 'ko' && !st.made && st.per === 'group' && done.has(st.t)) { st.top = 16; delete st.per; }
+  const OLD = 'Apertura and Clausura: two zones of 15, your zone once and two matches across the zones; the top eight of each zone go into a knockout.';
+  if (S.note) S.note = S.note.replace(OLD, done.has(0) ? 'One table of 30, everyone once, split in two: after the first half the top 16 play a knockout for the Apertura, after the second for the Clausura.'
+    : 'The Apertura in two zones of 15, the top eight of each into a knockout; the Clausura one table of all 30, the top 16 into a knockout.');
+}
 /** Saves this version can open: its own, and versions 1 (stage 0), 2 (stage 1), 3 (stage 2), 4 (stage 3a) and 5
  * (stage 3b), which it brings up to date. */
 export const canLoad = (raw) => Boolean(raw && [1, 2, 3, 4, 5, SCHEMA].includes(raw.v) && raw.season);
@@ -2996,6 +3232,7 @@ export function load(D, raw) {
       raw.seasons.push({ label: z.label, league: raw.league, club: raw.club, pos: z.pos, of: z.of, p: z.p, w: z.w, d: z.d, l: z.l, gf: z.gf, ga: z.ga, pts: z.pts, champion: null, scorers: [], minutes: [], settle: raw.settle, injuries: raw.injuries ?? 0, board: { aim: raw.board.aim.say, met: false, words: z.why }, sacked: true, aimL: raw.board.aim.L, n: z.of });
     }
   }
+  argOld(raw.season);
   register(D, raw);
   // a man the pack no longer has leaves the squad and the team sheet
   for (const id of Object.keys(raw.players)) if (!who(D, id)) {

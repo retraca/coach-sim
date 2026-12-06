@@ -18,7 +18,7 @@ button { cursor: pointer; font-weight: 600; }
    phone on its side is 844 px wide (v1 QA: match tabs, Pause, Speed, Full time, chips, selects 40 px, stars 36) */
 @media (max-width: 700px), (pointer: coarse) { main button:not(.sw), main select, main summary, main .srow .sname, main .srow .rest, main .cond .talks button, main .srow .picks button,
   main .ask .star, main .moment summary, main .window summary, main .req > .picks button, main .play.mini, main input[type="search"], main .name, nav button,
-  main .result summary { min-height: 44px; } }
+  main .result summary, .overlay button { min-height: 44px; } }
 button:hover:not(:disabled) { border-color: var(--ink); }
 select { max-width: 100%; padding-right: 8px; }
 .go { background: var(--whistle); border-color: var(--ink); color: var(--ink); font-weight: 700; padding: 8px 20px; }

@@ -171,6 +171,26 @@ export function moveText(d) {
   if (Math.abs(dy) >= 0.5) p.push(`${Math.round(Math.abs(dy))} m ${dy > 0 ? 'to our left' : 'to our right'}`);
   return p.join(', ') || 'a touch';
 }
+/**
+ * What the engine cannot give a man drawn to `at` on this tab, in the board's words ('' when it can). spots: the tab's
+ * 22 places (theirs from 11), ball: the tab's ball, d: his move on this tab, drawn: his moves on the other tabs. With the
+ * ball nobody stands offside on purpose: past their last man he waits on the line (World::offside_x); nobody stands off
+ * the pitch (anchor_core keeps 1-101 m and the touchlines), and the move is one for the whole third, so a man drawn onto
+ * the touchline stays on it as the shape shifts. And a move is for its third: he makes it when the ball comes in, so a
+ * long one from his place in the next third takes seconds (a center back drawn 40 m up stood 24 m short in the first
+ * 2 s and on the line after 8 s; a winger drawn 23 m out 10 m inside, then 2 m; E, 6 Dec).
+ */
+export function limitText(ph, at, spots, ball, d = [0, 0], drawn = {}) {
+  if (ph.move === undefined) return '';
+  const them = spots.slice(11).map((p) => p[0]).sort((a, b) => b - a), line = Math.max(them[1], ball[0]), out = [];
+  if (ph.poss === 0 && at[0] > line - 0.4) out.push('Past their last man he would be offside: he waits on the line.');
+  else if (at[0] >= 100.5) out.push('He goes as far as their goal line.');
+  else if (at[1] <= 1.6 || at[1] >= 66.4) out.push('He stays on the touchline as the ball moves, never past it.');
+  const mid = ph.move - (ph.move % 3) + 1, near = ph.move === mid ? [mid - 1, mid + 1] : [mid];
+  const far = near.map((k) => { const o = PHASES.find((p) => p.move === k), m = (drawn?.[o.id] || [0, 0]).map((v) => Math.max(-MAX_MOVE, Math.min(MAX_MOVE, v))); return [Math.hypot(d[0] - m[0], d[1] - m[1]), o]; }).sort((a, b) => b[0] - a[0])[0];
+  if (far[0] >= 15) out.push(`${Math.round(far[0])} m from his place in "${far[1].name}": he gets there a few seconds after the ball.`);
+  return out.join(' ');
+}
 export const phaseCount = (ph, plan, board) => ph.asks.filter((id) => plan[askOf(id).k]).length + Object.values(board || {}).filter((b) => b[ph.id]).length;
 
 // ---------- drawing ----------
@@ -180,9 +200,9 @@ const f1 = (n) => n.toFixed(2);
 
 /**
  * Draw a phase into an svg and make our men (and the ball, sideways) movable.
- * spots: 22 places from the engine, ours first. onmove(label, [dx, dy] or null), onball(y).
+ * spots: 22 places from the engine, ours first. onmove(label, [dx, dy] or null), onball(y), say(text, label): the board's line for the man being dragged ('' for none).
  */
-export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, onmove, onball, selected, onselect, stood }) {
+export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, onmove, onball, selected, onselect, stood, say }) {
   const X = (y) => W - y, Y = (x) => ph.from + SPAN - x;
   const keep = (x, y) => [Math.max(1, Math.min(101, x)), Math.max(1.2, Math.min(66.8, y))];
   svg.setAttribute('viewBox', `-1 -1 ${W + 2} ${SPAN + 2}`);
@@ -313,6 +333,8 @@ export function drawBoard(svg, ph, { spots, me, them, board, plan, instr, ball, 
       place();
       placeBall();
       ink();
+      // while he is dragged, the line under the board says what the engine cannot give him there
+      say?.(m.moved ? limitText(ph, m.at, spots, ball, [m.at[0] - m.base[0], m.at[1] - m.base[1]], board?.[m.label]) : '', m.label);
       if (done) onmove(m.label, m.moved ? [+(m.at[0] - m.base[0]).toFixed(1), +(m.at[1] - m.base[1]).toFixed(1)] : null);
     };
     if (can) {

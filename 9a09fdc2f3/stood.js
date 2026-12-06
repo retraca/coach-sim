@@ -48,7 +48,9 @@ export function samples(m, t, to = Infinity, settle = SETTLE) {
     while (hk + 1 < hold.length && hold[hk + 1][0] <= tick) hk++;
     if (!hold.length || hold[hk][0] > tick || tick - hold[hk][0] < settle) continue;
     const inPoss = hold[hk][1] === t, ball = at(tick, 22);
-    out.push({ inPoss, ball, id: IDS[inPoss][BAND(ball[0])], men: [...Array(11)].map((_, k) => at(tick, t * 11 + k)) });
+    // the offside line as the engine keeps it (World::offside_x): their second-deepest man or the ball
+    const them = [...Array(11)].map((_, k) => at(tick, (1 - t) * 11 + k)[0]).sort((a, b) => b - a);
+    out.push({ inPoss, ball, line: Math.max(them[1], ball[0]), id: IDS[inPoss][BAND(ball[0])], men: [...Array(11)].map((_, k) => at(tick, t * 11 + k)) });
   }
   return out;
 }
@@ -67,9 +69,18 @@ export function looks(list) {
   return { looks: all, idx };
 }
 
+/** Where the laws and the pitch let a man stand for a place the board gave him, as the engine keeps him (anchor_at):
+ *  inside 1-101 m and the touchlines (the board's own `keep`), and with the ball 0.7 m onside. A winger drawn onto the
+ *  touchline is asked for the touchline, not for the grass beyond it when the ball comes to his side (v1.1 QA: 10 of
+ *  his 18 m "off" were off the pitch), and a man drawn past their last line for the line. */
+export function reach([x, y], s) {
+  const top = Math.min(101, s.inPoss && s.line !== undefined ? s.line - 0.7 : 101);
+  return [Math.max(1, Math.min(top, x)), Math.max(1.2, Math.min(66.8, y))];
+}
+
 /**
  * Each man's mean gap from his board place, by phase: {phaseId: {label: [dx, dy, n, x, y]}} (x, y: the mean place the
- * board gave him there, drawing included). spots[k] = the engine's 22
+ * board gave him there, drawing included, where the laws let him stand: `reach`). spots[k] = the engine's 22
  * places for look k (our team first, no drawing); `apart` = the board's own spreading of men who share a place, so
  * the gap is from the place the board shows him on; board = the drawing.
  */
@@ -81,11 +92,12 @@ export function offsets(list, idx, spots, labels, board, apart = (ps) => ps) {
     const base = cache.get(k), ph = (out[s.id] ??= {});
     s.men.forEach(([x, y], i) => {
       const l = labels[i], mv = moveAt(board?.[l], s.ball[0], s.inPoss), a = (ph[l] ??= [0, 0, 0, 0, 0]);
-      a[0] += x - (base[i][0] + mv[0]);
-      a[1] += y - (base[i][1] + mv[1]);
+      const q = reach([base[i][0] + mv[0], base[i][1] + mv[1]], s);
+      a[0] += x - q[0];
+      a[1] += y - q[1];
       a[2]++;
-      a[3] += base[i][0] + mv[0];
-      a[4] += base[i][1] + mv[1];
+      a[3] += q[0];
+      a[4] += q[1];
     });
   });
   for (const ph of Object.values(out)) for (const a of Object.values(ph)) for (const k of [0, 1, 3, 4]) a[k] /= a[2];

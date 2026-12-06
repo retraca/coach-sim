@@ -46,7 +46,8 @@ const VERSION = [
   'Eight team plans, the whiteboard phase by phase, a job for any one man, Plan B, shouts and substitutions.',
   "Careers in each league's real format, with its domestic cup where it has one: training weeks, fitness, injuries, the board, contracts, the academy, transfers, loans and job offers.",
   "The Champions League, Europa League and Conference League: this season on their real draw and nights, then places from your league's final table (no qualifying rounds yet: a place goes straight to the league phase). Russian clubs are banned, as they are now.",
-  'Not yet: second tiers (no club goes up or down), national teams, the club cups outside Europe, and Europe for the Swedish and Norwegian leagues (their seasons run January to December).',
+  'International breaks on the real FIFA dates: nations call up your men by their level; they miss training, and any of your matches played meanwhile, and can come back jet-lagged or hurt. In summer 2027 the Gold Cup and the Africa Cup of Nations take some of them.',
+  'Not yet: second tiers (no club goes up or down), coaching a national team, the club cups outside Europe, and Europe for the Swedish and Norwegian leagues (their seasons run January to December).',
 ];
 
 /** Open the guide. `first`: the visit's automatic opening, whose button starts the game rather than closing a page. */
