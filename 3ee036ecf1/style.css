@@ -456,6 +456,13 @@ button.link.inline { width: auto; min-height: 32px; color: var(--cobalt); text-d
 .tb .form { width: 92px; text-align: left; padding-left: 10px; font: 600 14px/1.2 var(--cond); letter-spacing: .5px; }
 .tb .cl { text-align: left; padding-left: 8px; overflow-wrap: anywhere; }
 .tb tr.me td { background: #fdf3bd; font-weight: 700; }
+/* the places that go up, play off and go down (v1.1 row 9): a bar at the row's start, and the key under the table */
+.tb tr.up td.n:first-child { box-shadow: inset 4px 0 0 #2e8b57; }
+.tb tr.po td.n:first-child { box-shadow: inset 4px 0 0 #d39b1e; }
+.tb tr.dn td.n:first-child { box-shadow: inset 4px 0 0 #c0392b; }
+.key .mk { display: inline-block; width: 10px; height: 10px; margin: 0 5px 0 0; vertical-align: -1px; }
+.key .mk.up { background: #2e8b57; } .key .mk.po { background: #d39b1e; } .key .mk.dn { background: #c0392b; }
+.key .mk:not(:first-child) { margin-left: 10px; }
 .res { display: grid; grid-template-columns: minmax(0, 1fr) minmax(44px, max-content) minmax(0, 1fr); gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--steel); }
 .res span:first-child { text-align: right; }
 /* a long one-word club (Stenhousemuir) beside a score with pens breaks rather than spill on a phone */

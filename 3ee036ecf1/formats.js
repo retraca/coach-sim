@@ -99,6 +99,8 @@ export const FORMATS = {
   'Russian Premier League': { po: [13, 14] }, // 13th and 14th play the First League's 4th and 3rd, two legs, penalties if needed (P)
   Eliteserien: { po: [14] }, // the 14th plays the First Division play-off winners over two legs (P)
   Allsvenskan: { po: [14] }, // the 14th plays the Superettan play-off winner (P)
+  'Ligue 1': { po: [16] }, // the 16th plays Ligue 2's play-off winner over two legs (P, research 12 section 3)
+  Eredivisie: { po: [16] }, // the 16th plays the Eerste Divisie's play-off winner over two legs (P, new in 2026/27)
 };
 /** MLS: 2027 is a sprint season (19 February to 8 May): 14 matches inside the conference, then the top eight of each
  * conference into a 16-club single-match knockout, MLS Cup 29-31 May (P). From 2027/28 (July to May, winter break mid
@@ -142,15 +144,10 @@ export function formatWords(league, idx = 0, n = 0) {
   if (po) bits.push(`The ${po.places.map(ordinal).join(' and ')} play${po.places.length > 1 ? '' : 's'} a two-legged relegation play-off against a second-tier club.`);
   return bits.join(' ');
 }
-/** The season end's one word on going down: what the real league does (its own note's play-off), and that the game
- *  keeps every club for now (no second tiers yet), as career.js says after a lost play-off. played: the game played
- *  the play-off this season (it needs second-tier clubs from the cup's pool). */
-export function downWords(league, idx = 0, played = false) {
-  // MLS has no relegation; Liga MX none since 2020 (P, above)
-  if (league === 'MLS' || league === 'Liga MX') return 'No club goes down or comes up, as in the real league.';
-  const po = stagesOf(league, idx).find((x) => x.kind === 'po');
-  const real = `In the real league the bottom clubs go down${po ? ` and the ${po.places.map(ordinal).join(' and ')} play${po.places.length > 1 ? '' : 's'} a relegation play-off against a second-tier club` : ''}.`;
-  return `${real} The game has no second tiers yet, so every club stays for now${po && played ? ', the play-off\'s losers too' : ''}.`;
+/** The season end's one line on going down when nobody moves: MLS has no relegation, Liga MX none since 2020 (P,
+ *  above). null for the leagues with a second tier (career.js moves say who went up and down). */
+export function downWords(league) {
+  return league === 'MLS' || league === 'Liga MX' ? 'No club goes down or comes up, as in the real league.' : null;
 }
 export const ordinal = (n) => `${n}${[, 'st', 'nd', 'rd'][(n % 100 >> 3) ^ 1 && n % 10] || 'th'}`;
 

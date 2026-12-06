@@ -10,19 +10,22 @@ const DAY_MS = 864e5;
 export const dayOf = (y, m, d) => Math.round(Date.UTC(y, m - 1, d) / DAY_MS);
 export const parts = (day) => { const t = new Date(day * DAY_MS); return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate(), w: t.getUTCDay() }; };
 /** FIFA's international windows, from the Monday players leave to the last match day (P: the men's international
- * match calendar 2023-2030, April 2026 version, research/11-international-breaks.md). From 2026 September and October
- * are one window of 16 days and up to four matches. Years past the published dates keep their pattern (E): the third
- * Monday of September for 16 days; the second Monday of November, the Monday nearest 21 March and the first Monday of
- * June for 9. No league round on their weekends. */
+ * match calendar 2023-2030, April 2026 version, research/11-international-breaks.md and 14 section 2). From 2026
+ * September and October are one window of 16 days and up to four matches. Years past the published dates keep their
+ * pattern (E, FIFA has published nothing after 2030): the Monday in 18-24 September for 16 days; the second Monday of
+ * November, the Monday nearest 21 March and the first Monday of June for 9; in a Euro summer June's opens on the
+ * tournament's release day, as 2024's and 2028's do (2032 E). No league round on their weekends. */
 const WINDOW_DATES = [['2026-09-21', 16], ['2026-11-09', 9], ['2027-03-22', 9], ['2027-06-07', 9], ['2027-09-20', 16],
-  ['2027-11-08', 9], ['2028-03-20', 9], ['2028-05-29', 9], ['2028-09-18', 16], ['2028-11-13', 9]];
+  ['2027-11-08', 9], ['2028-03-20', 9], ['2028-05-29', 9], ['2028-09-18', 16], ['2028-11-13', 9], ['2029-03-19', 9],
+  ['2029-06-04', 9], ['2029-09-24', 16], ['2029-11-12', 9], ['2030-03-18', 9], ['2030-06-03', 9], ['2030-09-23', 16],
+  ['2030-11-11', 9], ['2032-05-31', 9]];
 const byYear = new Map();
 /** The windows of calendar year y: [first day, last day] as day numbers. */
 export function windowsOf(y) {
   if (!byYear.has(y)) {
     const mon = (m, d) => { const x = dayOf(y, m, d); return x + ((8 - parts(x).w) % 7); }; // the first Monday from m-d
     const mar = dayOf(y, 3, 21), near = mar + ((((1 - parts(mar).w + 7) % 7) + 3) % 7) - 3;
-    const out = [[near, 9], [mon(6, 1), 9], [mon(9, 1) + 14, 16], [mon(11, 1) + 7, 9]].map(([a, n]) => [a, a + n - 1]);
+    const out = [[near, 9], [mon(6, 1), 9], [mon(9, 18), 16], [mon(11, 1) + 7, 9]].map(([a, n]) => [a, a + n - 1]);
     for (const [at, n] of WINDOW_DATES) {
       const [yy, mm, dd] = at.split('-').map(Number), a = dayOf(yy, mm, dd);
       if (yy !== y) continue;
@@ -95,6 +98,32 @@ export function moved(s, k) {
   x += ((w0 - parts(x).w + 10) % 7) - 3;
   return x;
 }
+let juneOf = null;
+/** career.js hands over June's first call-up day of a year: its window's first day, or a summer tournament's release
+ * day when that is earlier (intl.js knows the tournaments, and intl.js imports this file). */
+export const setJune = (f) => { juneOf = f; };
+/** A competition's real rounds ([[date, ...], ...] in order) moved k years on (moved). A last round in the four weeks
+ * before June's first call-up day keeps its real distance to it, moved back whole weeks, and a round before a moved one
+ * ends a week or more before it begins (E: UEFA's finals sit 2, 5 and 12 days before June's window from 2024 to 2027,
+ * the leagues' cup finals before it too; kept on its weekday a year on, the 2030 Champions League final fell on the
+ * World Cup's opening day). Returns [[day, ...], ...], the last round with its latest day as .last. */
+export function movedRounds(rounds, k) {
+  const out = rounds.map((r) => r.map((s) => moved(s, k))), day = (s) => dayOf(...s.split('-').map(Number));
+  if (!juneOf || !out.length) return out;
+  const fin = rounds.at(-1).at(-1), y = Number(fin.slice(0, 4)), a = juneOf(y), b = juneOf(y + k), gap = a - day(fin);
+  if (a == null || b == null || gap < 0 || gap > 28) return out;
+  let cap = b - gap;
+  out.at(-1).last = cap;
+  for (let i = out.length - 1; i >= 0; i--) {
+    const over = out[i].at(-1) - cap;
+    if (over <= 0) break;
+    const w = 7 * Math.ceil(over / 7), last = out[i].last;
+    out[i] = out[i].map((d) => d - w);
+    if (last != null) out[i].last = last;
+    if (i > 0) cap = out[i][0] - Math.min(7, day(rounds[i][0]) - day(rounds[i - 1].at(-1)));
+  }
+  return out;
+}
 /** MLS: the 2027 U.S. Open Cup runs April to October, past the sprint season (February to May), so the sprint has no
  * cup; from 2027/28 (July to May) the cup is played inside the season on these Wednesdays (E: the federation has not
  * said how the cup fits the new calendar). */
@@ -107,17 +136,19 @@ function cupPlan(def, league, yi) {
     rows = rows.map((r, k) => [r[0], MLS_CUP[k] ?? r[1], ...r.slice(2)]);
     shift = yi - 1;
   }
-  return rows.map(([name, date, legs, et, pens, neutral, home]) => ({ name, legs, et, pens, neutral, home, days: [].concat(date).map((s) => moved(s, shift)) }));
+  const days = movedRounds(rows.map((r) => [].concat(r[1])), shift);
+  return rows.map(([name, , legs, et, pens, neutral, home], i) => ({ name, legs, et, pens, neutral, home, days: [...days[i]], last: days[i].last }));
 }
 /** A cup plan with each round's days moved off the European nights (`near`: within two days of one), by a day at
- * a time, later first, up to a week; a two-legged round keeps its first leg three or more days before its second. */
+ * a time, later first, up to a week; a two-legged round keeps its first leg three or more days before its second, and
+ * a final near June stays on or before its latest day (movedRounds). */
 function clearOf(cup, near) {
   if (!cup) return cup;
   return cup.map((r) => {
     const days = [];
     for (const d of r.days) {
       const after = days.at(-1) ?? -Infinity;
-      const k = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7].find((j) => !near(d + j) && d + j - after >= 3);
+      const k = [0, 1, -1, 2, -2, 3, -3, 4, -4, 5, -5, 6, -6, 7, -7].find((j) => !near(d + j) && d + j - after >= 3 && d + j <= (r.last ?? Infinity));
       days.push(d + (k ?? 0));
     }
     return { ...r, days };
@@ -138,7 +169,8 @@ function countOf(st, clubs) {
  * club plays, career.js: { key, name, clubs in pot order, assoc, coef, pots, per, lp: [[day, ...] a matchday], ko: { po,
  * r16, qf, sf: [[day, ...] a leg], final: [[day]] }, draw: [[home, away, matchday, day]] or null to draw it }) }. */
 export function plan(o) {
-  const stages = F.stagesOf(o.league, o.yi, o.meta.legs ?? 2).filter((s) => s.kind !== 'po' || (o.po?.length ?? 0) >= s.places.length);
+  // o.stages: a second tier's season (career.js): its table, then its promotion play-offs ('up' below)
+  const stages = o.stages ? o.stages.map((s) => ({ t: 0, ...s })) : F.stagesOf(o.league, o.yi, o.meta.legs ?? 2).filter((s) => s.kind !== 'po' || (o.po?.length ?? 0) >= s.places.length);
   const [y, m, d] = F.startOf(o.league, o.yi, o.meta.start), breaks = o.meta.breaks ?? [];
   // the European nights keep the league's midweek rounds off, never its Saturdays
   const eu = o.eu ?? null, euDays = eu ? [...eu.lp.flat(), ...Object.values(eu.ko).flat(2)] : [];
@@ -186,7 +218,7 @@ export function plan(o) {
     } else {
       // a relegation play-off comes straight after the last round, as the leagues play theirs before June's
       // international window (Bundesliga 27 and 31 May 2027, P); with the leagues' real last days it fell on 19 June
-      const wk = koWeeks(last, st.kind === 'po' ? [2] : st.legs, breaks, avoid, st.kind === 'po' ? false : st.windows ?? true, night);
+      const wk = koWeeks(last, st.kind === 'po' ? [2] : st.legs, breaks, avoid, st.kind === 'po' || st.kind === 'up' ? false : st.windows ?? true, night);
       st.slots = wk.map((legs) => legs.map(add));
       last = wk.at(-1).at(-1).day;
       i++;
@@ -211,7 +243,7 @@ export function plan(o) {
   for (const st of stages) if (TABLE.has(st.kind)) { st.n0 = of[st.t] ?? 0; of[st.t] = st.n0 + st.slots.length; }
   const S = {
     league: o.league, yi: o.yi, clubs: [...o.clubs].sort(), order: o.clubs, rounds: order.map(([, i]) => raw[i]), stages: stages.map((s) => ({ ...s, made: false, ties: [] })), of,
-    fixtures: [], ties: [], groups: [], tt: 0, po: (o.po ?? []).slice(0, 3),
+    fixtures: [], ties: [], groups: [], tt: 0, po: (o.po ?? []).slice(0, 3), up: o.up ?? null,
     cup: cupRounds ? { name: o.cup.name, venue: o.cup.venue ?? null, rounds: cupRounds, enter: o.enter ?? [], at: 0, bye: [], done: false, winner: null } : null,
     eu: eu ? { key: eu.key, name: eu.name, venue: eu.venue ?? null, clubs: eu.clubs, assoc: eu.assoc, coef: eu.coef ?? {}, str: eu.str ?? {}, pots: eu.pots, per: eu.per, draw: eu.draw ?? null,
       lp: re(euSlots.lp), ko: Object.fromEntries(Object.entries(euSlots.ko).map(([k, v]) => [k, re(v)])), sun: Object.fromEntries(Object.entries(sun).map(([a, b]) => [at.get(Number(a)), at.get(b)])),
@@ -236,6 +268,7 @@ export function whatOf(S, f) {
   if (f.eu) return f.md != null ? `${S.eu.name}, league phase, matchday ${f.md + 1} of ${S.eu.lp.length}` : f.k === 4 ? `${S.eu.name} final` : `${S.eu.name}, ${EU_ROUND[f.k]}${leg(S.ties[f.tie])}`;
   const st = S.stages[f.st];
   if (st.kind === 'po') return `Relegation play-off${leg(S.ties[f.tie])}`;
+  if (st.kind === 'up') return `${upRound(st, f.k)}${leg(S.ties[f.tie])}`;
   if (st.kind === 'ko') return `${st.name}, ${st.rounds[f.k]}${leg(S.ties[f.tie])}`;
   const n = st.n0 + f.k + 1, of = S.of[st.t];
   return `Round ${n} of ${of}${st.name && (st.kind === 'split' || S.stages.some((x, i) => i !== f.st && TABLE.has(x.kind) && x.t !== st.t)) ? ` (${st.name})` : ''}`;
@@ -297,8 +330,37 @@ function makeStage(S, si, clubs) {
   }
   // the relegation play-off: the club at each place against a second-tier club, the top-flight club at home in the
   // second leg (E), extra time and penalties (P)
+  if (st.kind === 'up') {
+    // a second tier's promotion play-offs: the clubs its rules let go up (reserve sides pass their place on, P)
+    const res = new Set(S.up?.reserve ?? []);
+    st.elig = F.standings(S, st.t).map((r) => r.club).filter((x) => !res.has(x));
+    return makeUp(S, si, 0);
+  }
   const tb = F.standings(S, st.t);
   st.ties[0] = st.places.map((p, j) => addTie(S, { hi: tb[p - 1].club, lo: S.po[j], et: true, pens: true, st: si, k: 0 }, 2, st.slots[0], { t: st.t, st: si, k: 0 }));
+}
+/** A round of a second tier's promotion play-offs (tiers.js TIERS ladder, then the top flight's relegation play-off when
+ * its rules have one): a number is a place among the clubs that may go up, 'wK' the round before's tie K's winner, 'TP'
+ * the top flight's club at place P (S.up.top, its season played from strength, career.js). The higher-placed club, or
+ * the top flight's, is at home in the one match or the second leg; a round without extra time sends it through on a
+ * level tie (P where the rules say so, tiers.js). */
+function makeUp(S, si, k) {
+  const st = S.stages[si], r = st.rounds[k], prev = k > 0 ? st.ties[k - 1].map((i) => S.ties[i]) : [], last = k === st.rounds.length - 1;
+  const ref = (v) => (typeof v === 'number' ? st.elig[v - 1] : v[0] === 'T' ? S.up?.top?.[Number(v.slice(1)) - 1] : prev[Number(v.slice(1))]?.w);
+  const at = (x) => { const i = st.elig.indexOf(x); return i < 0 ? -1 : i; };
+  st.ties[k] = [];
+  for (const [a, b] of r.ties) {
+    let x = ref(a), y = ref(b);
+    if (!x || !y) continue;
+    if (at(x) >= 0 && at(y) >= 0 ? at(y) < at(x) : at(x) >= 0) [x, y] = [y, x];
+    st.ties[k].push(addTie(S, { hi: x, lo: y, et: r.et, pens: r.et, st: si, k, ...(r.n && last ? { n: 1 } : {}) }, r.legs, st.slots[k], { t: st.t, st: si, k }));
+  }
+}
+/** An 'up' round in words. */
+export function upRound(st, k) {
+  const r = st.rounds[k], lad = st.rounds.filter((x) => !x.po).length;
+  if (r.po) return 'Promotion and relegation play-off';
+  return `Promotion play-offs, ${k === lad - 1 ? 'final' : r.ties.length === 2 && k === lad - 2 ? 'semi-final' : `round ${k + 1}`}`;
 }
 const stageDone = (S, si) => {
   const st = S.stages[si];
@@ -344,6 +406,11 @@ function makeNext(S, ctx) {
       if (!cur.every((T) => T.w)) break;
       const seed = (x) => st.seeds.indexOf(x);
       makeKo(S, si, st.ties.length, F.nextPairs(cur.map((T) => T.w), seed));
+      return true;
+    }
+    if (st.kind === 'up' && st.ties.length < st.slots.length) {
+      if (!st.ties.at(-1).every((i) => S.ties[i].w)) break;
+      makeUp(S, si, st.ties.length);
       return true;
     }
     if (!stageDone(S, si)) break;

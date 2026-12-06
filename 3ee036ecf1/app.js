@@ -1178,6 +1178,7 @@ function sackedCard(c) {
     h('p.big', {}, `The board of ${s.club ?? c.club} have let you go`),
     h('p', {}, s.why),
     h('p', {}, `Your record in ${s.label}: won ${s.w}, drew ${s.d}, lost ${s.l}, goals ${s.gf}-${s.ga}, ${plural(s.pts, 'point')}.`),
+    s.end && movesBlock(c),
     historyLine(c),
     c.offers?.length ? [h('h3', {}, c.offers.length > 1 ? 'Clubs that want you' : 'A club wants you'), c.offers.map((o, i) => offerCard(c, o, i))]
       : h('p', {}, w ? `${plural(w, 'week')} out of work, ${C.dateYear(c.day)}. No club has called yet.` : 'No club has called yet.'),
@@ -1334,12 +1335,21 @@ function seasonCard(c) {
     c.seasons.length > 1 && historyLine(c),
     h('p', {}, `Injuries: ${s.injuries ?? 0}.`),
     s.board && h('p', {}, h('b', {}, "The board's review: "), s.board.words),
+    movesBlock(c),
     c.move ? h('p.notice', {}, `You have agreed to take over ${c.move.club} (${lgShort(c.move.league)}). Their board would want you to ${c.move.aim}`)
       : c.offers?.length ? [h('h3', {}, c.offers.length > 1 ? 'Clubs that want you' : 'A club wants you'), h('p.hint', {}, `Take one and you move there for next season, your record with you; turn ${c.offers.length > 1 ? 'them' : 'it'} down and you stay at ${c.club}.`), c.offers.map((o, i) => offerCard(c, o, i))]
       : null,
     c.move ? nextButton(c) : c.end ? summerCard(c) : nextButton(c));
 }
 const nameText = (ns) => (ns.length > 1 ? `${ns.slice(0, -1).join(', ')} and ${ns.at(-1)}` : ns[0] ?? '');
+/** The season end's moves (v1.1 row 9): who went up and down in the coach's country, his club's fall or rise, and
+ * where it plays next season. */
+function movesBlock(c) {
+  const M0 = C.movesNow(D, c);
+  if (!M0) return null;
+  const big = M0.move === 'up' ? `Promoted! ${c.club} go up.` : M0.move === 'down' ? `Relegated: ${c.club} go down.` : M0.move === 'out' ? `${c.club} go down to the third tier.` : null;
+  return h('div.moves', {}, h('h3', {}, M0.title), big && h('p', {}, h('b', {}, big)), M0.words && h('p', {}, M0.words), M0.next && h('p', {}, M0.next));
+}
 /** A man's row on the season's and the window's cards: his name opens his card (its own open state, so the squad list
  * below never opens the same card twice); under it what the page says of him, then the buttons. */
 function srow(c, id, sub, line, picks, own) {
@@ -1398,7 +1408,7 @@ function summerCard(c) {
         return row(f.id, `${kind(p)}${age1(p)}, from ${f.from}`, `Level ${lv(C.levelOf(D, c, f.id))}; he would sign for ${plural(f.len, 'season')}.`, [on ? btn('Signed: undo', true, () => C.sign(D, c, f.id, false)) : btn('Sign him', false, () => C.sign(D, c, f.id))], false);
       })],
     c.tw && [h('h3', {}, `The ${C.windowName(c)} transfer window`), windowCard(c)],
-    h('p.hint', {}, `${downWords(c.league, c.season.yi, c.season.stages.some((x) => x.kind === 'po'))} The other clubs buy and sell real players over the summer too, bring on their own youngsters, and their men age as yours do.`),
+    h('p.hint', {}, [downWords(c.league), 'The other clubs buy and sell real players over the summer too, bring on their own youngsters, and their men age as yours do.'].filter(Boolean).join(' ')),
     nextButton(c));
 }
 // ---------- the transfer windows (stage 3b) ----------
@@ -1545,9 +1555,12 @@ function tableView(c) {
   const S0 = c.season, me = c.phase === 'sacked' ? null : c.club, played = S0.fixtures.filter((f) => f.s && f.cup == null && !f.eu);
   const r = Math.max(-1, ...played.map((f) => f.r)), last = played.filter((f) => f.r === r), TB = C.tables(c), base = C.table(c);
   const gd = (x) => `${x > 0 ? '+' : ''}${x}`, rank = new Map(base.map((x, k) => [x.club, k + 1]));
+  // the places that go up, play off or go down (v1.1 row 9), marked on the table as it stands
+  const mk = C.placeMarks(D, c), MK = { up: 'Up', po: 'Play-off', dn: 'Down' }, cls = (x) => `${x.club === me ? '.me' : ''}${mk.has(x.club) ? `.${mk.get(x.club)}` : ''}`;
   const one = (rows, split) => h('table.tb', {},
     h('thead', {}, h('tr', {}, h('th.n', {}, ''), h('th.cl', {}, 'Club'), ['P', 'W', 'D', 'L'].map((x) => h('th.n', {}, x)), h('th.gd', {}, 'GD'), h('th.pts', {}, 'Pts'), h('th.form', {}, 'Form'))),
-    h('tbody', {}, rows.map((x, k) => h(`tr${x.club === me ? '.me' : ''}`, {}, h('td.n', {}, String(split ? rank.get(x.club) : k + 1)), h('td.cl', {}, x.club), [x.p, x.w, x.d, x.l].map((v) => h('td.n', {}, String(v))), h('td.gd', {}, gd(x.gf - x.ga)), h('td.pts', {}, String(x.pts)), h('td.form', {}, x.form.join(' '))))));
+    h('tbody', {}, rows.map((x, k) => h(`tr${cls(x)}`, { title: MK[mk.get(x.club)] ?? '' }, h('td.n', {}, String(split ? rank.get(x.club) : k + 1)), h('td.cl', {}, x.club), [x.p, x.w, x.d, x.l].map((v) => h('td.n', {}, String(v))), h('td.gd', {}, gd(x.gf - x.ga)), h('td.pts', {}, String(x.pts)), h('td.form', {}, x.form.join(' '))))));
+  const key = mk.size > 0 && h('p.hint.key', {}, ['up', 'po', 'dn'].filter((k) => [...mk.values()].includes(k)).map((k) => [h(`span.mk.${k}`, {}, ''), `${MK[k]} `]));
   // after extra time the score is the 120 minutes'
   const res = (f) => h(`div.res${f.h === me || f.a === me ? '.me' : ''}`, {}, h('span', {}, f.h), h('b', {}, `${f.s[0] + (f.et?.[0] ?? 0)}-${f.s[1] + (f.et?.[1] ?? 0)}${f.et ? ' aet' : ''}${f.pen ? ` (${f.pen[0]}-${f.pen[1]} pens)` : ''}`), h('span', {}, f.a));
   const split = TB.length > 1 && base.length === TB.reduce((n, t) => n + t.rows.length, 0);
@@ -1555,12 +1568,33 @@ function tableView(c) {
   // still read "2027/28" as if it were now)
   const left = c.phase === 'sacked', over = left && S0.fixtures.every((f) => f.s || f.cup != null || f.eu);
   return h('section.side.league', {},
-    h('h3.first', {}, `${lgShort(c.league)}, ${S0.label}${over ? ', final table' : ''}`),
+    h('h3.first', {}, `${C.divName(D, c)}, ${S0.label}${over ? ', final table' : ''}`),
     left && h('p.hint', {}, over ? 'The season you left, played to its end.' : 'The season you left. It plays on without you.'),
     S0.note && h('p.hint', {}, S0.note),
     TB.map((t) => [t.name && h('h3.group', {}, t.name), one(t.rows, split)]),
+    key,
     r >= 0 && h('details.round', {}, h('summary', {}, `Latest results, ${C.dateText(S0.rounds[r].day).replace(/^\w+ /, '')}`), last.map(res)),
-    cupView(c, res), euView(c, res));
+    upView(c, res), otherView(c), cupView(c, res), euView(c, res));
+}
+/** A second tier's promotion play-offs as played (v1.1 row 9), the coach's tie first. */
+function upView(c, res) {
+  const S0 = c.season, st = S0.stages.find((x) => x.kind === 'up');
+  if (!st?.made) return null;
+  const me = c.phase === 'sacked' ? null : c.club, mine = (i) => Number(S0.ties[i].hi === me || S0.ties[i].lo === me);
+  const rounds = st.ties.map((ids, k) => [k, ids]).filter(([, ids]) => ids.some((i) => S0.ties[i].fx.some((x) => S0.fixtures[x].s)));
+  return h('details.round', {}, h('summary', {}, `${st.name}${rounds.length ? `, ${rounds.length} of ${st.slots.length} rounds played` : ', not started'}`),
+    rounds.slice().reverse().map(([k, ids]) => [h('h3.group', {}, C.upRoundName(st, k)), ids.slice().sort((a, b) => mine(b) - mine(a)).map((i) => S0.ties[i].fx.map((x) => S0.fixtures[x]).filter((f) => f.s).map(res))]));
+}
+/** The other division's table as it stands (v1.1 row 9): the second tier's for a top-flight coach, the top flight's for
+ * a second-tier coach. Played from the clubs' strength, its rounds in step with the coach's season. */
+function otherView(c) {
+  const O = C.otherTable(c.season);
+  if (!O) return null;
+  const gd = (x) => `${x > 0 ? '+' : ''}${x}`, played = O.rows.some((x) => x.p);
+  return h('details.round', {}, h('summary', {}, `${O.name} table${O.final ? ', final' : played ? ', as it stands' : ''}`),
+    h('p.hint', {}, `The ${O.div === 2 ? 'second tier' : 'top flight'}'s season, played from the clubs' strength in step with yours.`),
+    h('table.tb', {}, h('thead', {}, h('tr', {}, h('th.n', {}, ''), h('th.cl', {}, 'Club'), ['P', 'W', 'D', 'L'].map((x) => h('th.n', {}, x)), h('th.gd', {}, 'GD'), h('th.pts', {}, 'Pts'))),
+      h('tbody', {}, O.rows.map((x, k) => h('tr', {}, h('td.n', {}, String(k + 1)), h('td.cl', {}, x.club), [x.p, x.w, x.d, x.l].map((v) => h('td.n', {}, String(v))), h('td.gd', {}, gd(x.gf - x.ga)), h('td.pts', {}, String(x.pts)))))));
 }
 /** The cup: each round played, the coach's tie first. */
 function cupView(c, res) {
@@ -1595,7 +1629,7 @@ function viewClub() {
   const c = S.career, nf = C.nextFixture(c), { tb, pos, me } = standing(c), g = C.grade(c.settle), y = scrollY;
   const head = h('section.side.clubhead', {},
     h('div.bar', {}, h('h2.clubname', {}, c.phase === 'sacked' ? 'Out of work' : c.club), h('button', { onclick: () => { S.picker = true; go('club'); } }, 'Saves')),
-    c.phase === 'sacked' ? h('p.sub', {}, `Last club: ${c.sacked.club ?? c.club} (${lgShort(c.league)})`) : h('p.sub', {}, `${lgShort(c.league)}, ${c.season.label}${me?.p ? `: ${C.ordinal(pos)} of ${tb.length}, ${plural(me.pts, 'point')}` : ''}`),
+    c.phase === 'sacked' ? h('p.sub', {}, `Last club: ${c.sacked.club ?? c.club} (${lgShort(c.league)})`) : h('p.sub', {}, `${C.divName(D, c)}, ${c.season.label}${me?.p ? `: ${C.ordinal(pos)} of ${tb.length}, ${plural(me.pts, 'point')}` : ''}`),
     c.phase !== 'sacked' && h('p.hint', {}, 'How settled your eleven are in your game: ', h(`b.g${g}`, {}, `${g}, ${C.GRADE[g]}`), '.'));
   if (c.phase === 'sacked') return main.replaceChildren(h('div.club', {}, h('div.col.wide', {}, head, sackedCard(c)), h('div.col', {}, inboxList(c), tableView(c)))), scrollTo(0, y);
   const top = c.phase === 'season-end' ? seasonCard(c) : c.phase === 'plan' ? planWeek(c, nf) : matchDay(c, nf);

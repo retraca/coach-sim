@@ -55,9 +55,20 @@ export function takersOf(D, ids, lv = (p) => p.a) {
 }
 
 // ---------- extra time ----------
-/** Thirty minutes from club strength: the 90-minute rates (1.4 a side, career.js scoreOf) for a third of the time
- * (E: no published rate for extra time that we read). poisson: (lambda) => goals. */
-export const extraTime = (poisson, sh, sa) => [poisson((1.4 * Math.exp(0.25 * (sh - sa) + 0.1)) / 3), poisson((1.4 * Math.exp(0.25 * (sa - sh) - 0.1)) / 3)];
+/** The goal model for a match from club strength: Poisson goals a side at base * exp(k * (strength gap) +- home edge).
+ * europe: on the European scale (career.js EU: one unit 0.045 of level, 110.7 Club Elo), for European nights and any
+ * cup between clubs of different countries. league: on a league's own scale (career.js strengths: an eleven's mean
+ * level against the league's, in units of its players' spread), for its league, its cups, its second tier and
+ * play-offs (tiers.js). league fitted 6 Dec 2026 on careercheck's ten seasons of 13 leagues against the real top
+ * flights (football-data.co.uk copies, 11 of these leagues, 2012/13-2024/25): points a game from one season to the next
+ * correlate r .760 over the clubs in both, spread sd .461, the top three 2.14 and the bottom three .81 a game, 2.78 goals
+ * a match. The European values (.25, 1.4) left the tables flat once clubs went up and down (v1.1 row 9): sd .388, r
+ * .658, the top three 1.95 to 2.0; .32 and 1.33 give sd .414 (.489 in the first season, its real squads), r .726, 2.80
+ * goals, and careercheck's r .754 once the lifts were refit for it (tiers.js LIFT). */
+export const GOALS = { europe: { k: 0.25, base: 1.4 }, league: { k: 0.32, base: 1.33 } };
+/** Thirty minutes from club strength: the 90-minute rates (GOALS) for a third of the time (E: no published rate for
+ * extra time that we read). poisson: (lambda) => goals. */
+export const extraTime = (poisson, sh, sa, m = GOALS.europe) => [poisson((m.base * Math.exp(m.k * (sh - sa) + 0.1)) / 3), poisson((m.base * Math.exp(m.k * (sa - sh) - 0.1)) / 3)];
 
 // ---------- the draw ----------
 /** A round's ties from the clubs in it, drawn at random; who is at home: `drawn` (the first out of the hat), `lower`

@@ -10,8 +10,9 @@ import * as F from './formats.js';
 import * as K from './cup.js';
 import * as J from './jobs.js';
 import * as I from './intl.js';
+import * as T2 from './tiers.js';
 
-export const SCHEMA = 6; // 2: injuries (stage 1); 3: confidence, trust, promises and the board (stage 2); 4: seasons that change the squad (stage 3a); 5: transfers, loans and the windows (stage 3b); 6: real formats, cups, offers and chemistry (stage 3c); load() migrates 1-5
+export const SCHEMA = 7; // 2: injuries (stage 1); 3: confidence, trust, promises and the board (stage 2); 4: seasons that change the squad (stage 3a); 5: transfers, loans and the windows (stage 3b); 6: real formats, cups, offers and chemistry (stage 3c); 7: second tiers, promotion and relegation (v1.1 row 9); load() migrates 1-6
 export const SLOTS = [1, 2, 3];
 
 // ---------- principles ----------
@@ -117,19 +118,21 @@ export function breakOf(c, from, to) {
 }
 /** Club strength for the other matches: the usual eleven's mean level against the league's, in units of the spread of
  * its players' levels (so a league's expected goals stay near the engine's 2.8 a match). */
-function strengths(D, league) {
-  const clubs = D.clubs.filter((x) => x.league === league), lv = clubs.map((x) => x.xi.map((id) => D.byId.get(id)?.level ?? 0));
-  const all = lv.flat(), mu = mean(all), sd = Math.sqrt(mean(all.map((x) => (x - mu) ** 2))) || 1;
-  return { str: Object.fromEntries(clubs.map((x, i) => [x.name, (mean(lv[i]) - mu) / sd])), lv: [mu, sd] };
+/** From the second season on (now), club strength comes from each eleven's level now: the other clubs' from the men
+ * they hold (c.others), the coach's from his own team sheet; a club the game does not follow (a second-tier club, a
+ * club of another country) keeps its pack eleven (E). The league is the top flight as it stands (c.divs, v1.1 row 9);
+ * other clubs (names) are read on its scale, and every club but the coach's carries its lift (tiers.js LIFT). */
+function strengths(D, league, c = null, now = false, names = []) {
+  const t1 = c ? divsOf(D, c, league).t1 : D.clubs.filter((x) => x.league === league).map((x) => x.name);
+  const lvOf = (name) => (now && (name === c.club || c.others?.[name]) ? xiIds(D, name === c.club ? c.team : clubTeam(D, c, name)).map((id) => levelOf(D, c, id)) : (D.club.get(name)?.xi ?? []).map((id) => D.byId.get(id)?.level ?? 0));
+  const lv = t1.map(lvOf), all = lv.flat(), mu = mean(all), sd = Math.sqrt(mean(all.map((x) => (x - mu) ** 2))) || 1;
+  const str = Object.fromEntries(t1.map((x, i) => [x, (mean(lv[i]) - mu) / sd]));
+  for (const n of names) if (str[n] == null && D.club.has(n)) str[n] = (mean(lvOf(n)) - mu) / sd;
+  const lift = c?.divs?.[league]?.lift ?? {};
+  for (const [n, x] of Object.entries(lift)) if (str[n] != null && n !== c.club) str[n] += x;
+  return { str, lv: [mu, sd] };
 }
-/** From the second season on, club strength comes from each eleven's level now: the other clubs' from the men they
- * hold (c.others), the coach's from his own team sheet. */
-function strengthsNow(D, c) {
-  const clubs = D.clubs.filter((x) => x.league === c.league).map((x) => x.name);
-  const lv = clubs.map((name) => xiIds(D, name === c.club ? c.team : clubTeam(D, c, name)).map((id) => levelOf(D, c, id)));
-  const all = lv.flat(), mu = mean(all), sd = Math.sqrt(mean(all.map((x) => (x - mu) ** 2))) || 1;
-  return { str: Object.fromEntries(clubs.map((x, i) => [x, (mean(lv[i]) - mu) / sd])), lv: [mu, sd] };
-}
+const strengthsNow = (D, c, names) => strengths(D, c.league, c, true, names);
 // ---------- Europe (v1.1 row 7: research/10-european-cups.md; formats in europe.js, the season in season.js) ----------
 /** The other clubs' European matches from club strength in units of 0.045 of level and a home edge of 0.15 (E: on
  * 2026/27's real draws, with levels from Club Elo by the pack's line, they put 8th on 15.4 points and 24th on 9.0 over
@@ -177,6 +180,14 @@ function fieldOf(D, key, assoc, mine, holder = null) {
   if (key === 'uecl') more.reverse();
   return [...own, ...more].slice(0, 36 - mine.length).concat(mine).sort(by);
 }
+/** June's first call-up day of calendar year y: its window's first day, or a summer tournament's release day when
+ * that is earlier (the 2030 World Cup's, 27 May, a week before the window). season.js keeps the cups' and Europe's
+ * last rounds before it (movedRounds). */
+export function juneOf(y) {
+  const a = SE.dayOf(y, 5, 10), b = SE.dayOf(y, 7, 15), ws = I.windowsNear(SE.dayOf(y, 1, 15)).filter((w) => w.call >= a && w.call <= b);
+  return ws.length ? Math.min(...ws.map((w) => w.call)) : null;
+}
+SE.setJune(juneOf);
 /** The European cup the coach's club plays this season, for season.js, or null. 2026/27 (yi 0) is the real one: its
  * field, draw and days. Later seasons: the field above, a draw by UEFA's rules (europe.js), 2026/27's days a year on,
  * kept on their weekdays (E: UEFA publishes them a season at a time). st: the season's club strength. */
@@ -192,7 +203,7 @@ function euFor(D, c, yi, st) {
   } else {
     // the last table's clubs (endSeason), or for a club new to the league its clubs by strength (E)
     const nx = c.euNext?.yi === yi && c.euNext.league === c.league ? c.euNext
-      : entrantsOf(D, assoc, Object.keys(st.str).filter((n) => D.club.get(n)?.league === c.league).sort((a, b) => st.str[b] - st.str[a]));
+      : entrantsOf(D, assoc, topOf(D, c, c.league).filter((n) => st.str[n] != null).sort((a, b) => st.str[b] - st.str[a]));
     key = EU_KEYS.find((k) => nx[k].includes(c.club));
     if (!key) return null;
     holder = nx.holder === c.club && key === 'ucl' ? c.club : null;
@@ -202,11 +213,12 @@ function euFor(D, c, yi, st) {
   // the last matchday on one night (P: 2026/27's fixtures, all on 27 Jan in the Champions League, 28 Jan in the Europa
   // League, 17 Dec in the Conference League)
   const mds = Object.keys(C.md).sort((a, b) => a - b), lp = mds.map((m) => (draw ? [...new Set(draw.filter((f) => f[2] === m - 1).map((f) => f[3]))].sort((a, b) => a - b) : m === mds.at(-1) ? [at(C.md[m])] : two(at(C.md[m]))));
-  const ko = Object.fromEntries(['po', 'r16', 'qf', 'sf'].map((k) => [k, C.ko[k].map((s) => two(at(s)))]));
-  ko.final = [[at(C.ko.final)]];
+  const R = SE.movedRounds([...['po', 'r16', 'qf', 'sf'].map((k) => C.ko[k]), [C.ko.final]], yi);
+  const ko = Object.fromEntries(['po', 'r16', 'qf', 'sf'].map((k, i) => [k, R[i].map(two)]));
+  ko.final = [[R[4][0]]];
   // strength on one European scale: the coach's league's clubs from their elevens now, the others from the pack's
-  const [mu, sd] = st.lv, str = {}, coef = coefs(D), as = Object.fromEntries(EU_KEYS.flatMap((k) => X.comps[k].clubs.map((x) => [x.name, x.assoc])));
-  for (const n of clubs) str[n] = ((st.str[n] != null && D.club.get(n)?.league === c.league ? mu + st.str[n] * sd : mean((D.club.get(n)?.xi ?? []).map((id) => who(D, id)?.level ?? 0))) - mu) / EU.sd;
+  const [mu, sd] = st.lv, tops = new Set(topOf(D, c, c.league)), str = {}, coef = coefs(D), as = Object.fromEntries(EU_KEYS.flatMap((k) => X.comps[k].clubs.map((x) => [x.name, x.assoc])));
+  for (const n of clubs) str[n] = ((st.str[n] != null && tops.has(n) ? mu + st.str[n] * sd : mean((D.club.get(n)?.xi ?? []).map((id) => who(D, id)?.level ?? 0))) - mu) / EU.sd;
   return { key, name: C.name, venue: C.ko.venue ?? null, clubs, assoc: Object.fromEntries(clubs.map((n) => [n, as[n] ?? assoc])), coef: Object.fromEntries(clubs.map((n) => [n, coef[n] ?? 0])),
     pots: key === 'uecl' ? 6 : 4, per: key === 'uecl' ? 1 : 2, lp, ko, draw, str };
 }
@@ -277,22 +289,189 @@ const TABLE_KINDS = new Set(['rr', 'split', 'groups', 'div']);
  * which the strongest stand for), and the second-tier clubs for its relegation play-offs (E: the strongest of the
  * cup's second-tier pool, standing in for the real second tier's play-off side). yi: the league's season index. */
 function buildSeason(D, c, idx, yi = idx) {
-  const meta = LEAGUES[c.league] ?? {};
-  const rnd = mulberry(c.seed + idx * 7919 + (c.jobs?.length > 1 ? c.jobs.length * 104729 : 0)), clubs = D.clubs.filter((x) => x.league === c.league).map((x) => x.name).sort();
+  const lg = c.league, T = T2.TIERS[lg], d = divsOf(D, c, lg), two = c.div === 2 && Boolean(T) && !T.closed, R = D.tiers?.[lg];
+  const meta = two ? tierMeta(D, lg) : LEAGUES[lg] ?? {};
+  const rnd = mulberry(c.seed + idx * 7919 + (c.jobs?.length > 1 ? c.jobs.length * 104729 : 0)), clubs = [...(two ? d.t2 : d.t1)].sort();
   for (let i = clubs.length - 1; i > 0; i--) { const j = Math.floor(rnd() * (i + 1)); [clubs[i], clubs[j]] = [clubs[j], clubs[i]]; }
-  const st = idx > 0 && c.others ? strengthsNow(D, c) : strengths(D, c.league), [mu, sd] = st.lv, pool = cupPool(D, c.league), tier = {};
-  for (const n of pool) { const x = D.club.get(n); st.str[n] = (mean(x.xi.map((i) => who(D, i)?.level ?? 0)) - mu) / sd; tier[n] = Math.max(2, x.tier ?? 3); }
-  const def = D.cups?.[c.league] ?? null, enter = [];
+  // the cup's clubs below the top flight: its pool as the pack has it, less the clubs now up, and the pack's top-flight
+  // clubs now down (v1.1 row 9)
+  const t1 = new Set(d.t1), t2 = new Set(d.t2), pool0 = cupPool(D, lg), pool = [...pool0.filter((n) => !t1.has(n)), ...d.t2.filter((n) => D.club.get(n)?.league === lg && !pool0.includes(n))];
+  const st = idx > 0 && c.others ? strengthsNow(D, c, [...pool, ...d.t2]) : strengths(D, lg, c, false, [...pool, ...d.t2]), tier = {};
+  for (const n of pool) tier[n] = t2.has(n) ? 2 : Math.max(2, D.club.get(n)?.tier ?? 3);
+  for (const n of d.t2) tier[n] = 2;
+  const def = D.cups?.[lg] ?? null, enter = [];
   if (def) {
-    const top = (def.top?.length ? def.top : clubs).filter((n) => st.str[n] != null).sort((a, b) => st.str[b] - st.str[a] || a.localeCompare(b));
+    const tops = def.top?.length ? [...def.top.filter((n) => t1.has(n)), ...d.t1.filter((n) => !def.top.includes(n) && D.club.get(n)?.league !== lg)] : d.t1;
+    const top = tops.filter((n) => st.str[n] != null).sort((a, b) => st.str[b] - st.str[a] || a.localeCompare(b));
     let used = 0;
     for (const [n, k] of def.late ?? []) { (enter[k] ??= []).push(...top.slice(used, used + n)); used += n; }
     enter[0] = [...(enter[0] ?? []), ...top.slice(used), ...pool];
     for (let k = 0; k < enter.length; k++) enter[k] ??= [];
   }
-  const po = pool.filter((n) => tier[n] === 2).sort((a, b) => st.str[b] - st.str[a]);
-  const S = SE.plan({ league: c.league, yi, clubs, meta, cup: def, po, enter, eu: euFor(D, c, yi, st) });
-  return Object.assign(S, { idx, label: labelOf(c, yi), note: [meta.note, F.formatWords(c.league, yi, clubs.length)].filter(Boolean).join(' '), ...st, tier });
+  // the other division's season, played from strength as this one is planned (its dice are kept, so the page can show
+  // its table as it stands): the second tier's, whose clubs play the top flight's relegation play-offs; or, for a coach
+  // in the second tier, the top flight's, whose clubs at the play-off places meet the tier's
+  const seed = T2.seedOf(c.seed, lg, idx, c.jobs?.length ?? 1), reserve = R?.reserve ?? [];
+  let po = [], up = null, other = null;
+  if (T && !T.closed && !two && R) {
+    const r = T2.tierSim(T, d.t2, reserve, st.str, seed), elig = T2.eligible(r.t2, new Set(reserve));
+    po = (T.po ?? []).map(([, ref]) => (ref === 'L' ? r.lad?.w[0] : elig[ref - 1])).filter(Boolean);
+    other = { div: 2, name: T.name, clubs: d.t2, legs: T.legs, seed: T2.seedOf(seed, 't2'), str: pick(st.str, d.t2), t2: r.t2, lad: r.lad };
+  } else if (two) {
+    const legs = T2.TOP_LEGS[lg] ?? 2, rows = T2.simTable(d.t1, st.str, legs, T2.seedOf(seed, 't1')).rows;
+    up = { top: rows.map((x) => x.club), reserve, ppg: T.argentina ? Object.fromEntries(rows.map((x) => [x.club, r3(x.pts / (x.p || 1))])) : null };
+    other = { div: 1, name: lgShortOf(D, lg), clubs: d.t1, legs, seed: T2.seedOf(seed, 't1'), str: pick(st.str, d.t1) };
+  }
+  const S = SE.plan({ league: lg, yi, clubs, meta, cup: def, po, enter, eu: two ? null : euFor(D, c, yi, st), ...(two ? { stages: T2.tierStages(T), up } : {}) });
+  const note = two ? T2.tierWords(T, clubs.length, lgShortOf(D, lg), reserve.length) : F.formatWords(lg, yi, clubs.length);
+  return Object.assign(S, { idx, label: labelOf(c, yi), note: [two ? null : meta.note, note].filter(Boolean).join(' '), ...st, tier, div: two ? 2 : 1, other });
+}
+
+// ---------- second tiers: promotion and relegation (v1.1 row 9: research/12-second-tiers.md; rules in tiers.js) ----------
+/** A country's divisions now (club names): the pack's top flight and second tier until a season's end moves them;
+ * t3: the clubs gone down to the third tier (E: it has no table, its best come back up by strength); lift: tiers.js
+ * LIFT; h: Argentina's points a match per club, its last three top-flight seasons (the two before the game's first
+ * are E: from the club's strength). Every country's, so the clubs that call the coach are the top flights' as they
+ * stand. */
+function divsOf(D, c, lg) {
+  c.divs ??= {};
+  return (c.divs[lg] ??= { t1: D.clubs.filter((x) => x.league === lg).map((x) => x.name).sort(), t2: [...(D.tiers?.[lg]?.clubs ?? [])].sort(), t3: [], lift: {} });
+}
+/** A league's top flight as it stands. */
+export const topOf = (D, c, lg) => c.divs?.[lg]?.t1 ?? D.clubs.filter((x) => x.league === lg).map((x) => x.name);
+/** The coach's division: 2 for a second tier. */
+export const divOf = (c) => (c.season?.div === 2 ? 2 : 1);
+const lgShortOf = (D, lg) => D.lgname(lg).replace(/ \(.*\)$/, '');
+/** The division's name the page shows: the league's, or its second tier's. */
+export const divName = (D, c, two = divOf(c) === 2) => (two ? T2.TIERS[c.league]?.name : null) ?? lgShortOf(D, c.league);
+const pick = (o, ks) => Object.fromEntries(ks.filter((k) => o[k] != null).map((k) => [k, o[k]]));
+/** A second tier's dates: the tier's own where read (P), else the top flight's (E); its breaks are the top flight's. */
+function tierMeta(D, lg) {
+  const m = LEAGUES[lg] ?? {}, R = D.tiers?.[lg] ?? {}, T = T2.TIERS[lg];
+  return { start: R.start ?? T.start ?? m.start, end: R.end ?? T.end ?? m.end, breaks: m.breaks ?? [], legs: T.legs };
+}
+/** The pack's club strength for a country's cheap seasons: its top flight's scale, the second tier and the cup's
+ * lower clubs on it (calibrated so, tools calib.mjs). */
+const baseOf = (D, lg) => cached(D, `tbase:${lg}`, () => strengths(D, lg, null, false, [...(D.tiers?.[lg]?.clubs ?? []), ...cupPool(D, lg)]).str);
+const lifted = (D, c, lg) => { const b = { ...baseOf(D, lg) }, L = c.divs?.[lg]?.lift ?? {}; for (const [n, x] of Object.entries(L)) if (b[n] != null) b[n] += x; return b; };
+/** The relegated coach's board (E): it keeps the coach more often when it only asked him to stay up (research 12
+ * section 8: 75% of the big five's relegated clubs 2010-2026 changed coach in the season or after it; the board's
+ * sackings in the season take their share). */
+export const KEEP = { 'staying up': 0.6, 'keeping clear of the bottom': 0.6, 'a safe place in mid-table': 0.4 };
+export const keepChance = (aim) => KEEP[aim?.short] ?? 0.2;
+/** A second tier's money against its top flight's (research 12 section 8, ratio of mean revenue, E for France and the
+ * default), and England's parachute payments as a share of a Premier League club's mean revenue (P: 48.6 and 39.8
+ * million pounds in the first two seasons, against about 340 million, E). */
+export const TIER_MONEY = { 'Premier League': 0.2, Bundesliga: 0.24, 'La Liga': 0.11, 'Serie A': 0.16, 'Ligue 1': 0.16 };
+export const PARACHUTE = { 'Premier League': [0.14, 0.12] };
+/** The share of its top-flight money a club has in the second tier, in the season t (career index). */
+export const tierMoney = (c, t = c.idx) => (TIER_MONEY[c.league] ?? 0.16) + (PARACHUTE[c.league]?.[t - (c.downAt ?? t)] ?? 0);
+/** The board's aim in a second tier (E, as aimFor): the clubs strongest in it are asked to go up. */
+export function tierAim(T, rank, n) {
+  const up = T.up.length, lad = Math.max(0, ...(T.ladder ?? []).flatMap((r) => r.ties.flat()).filter((x) => typeof x === 'number'), ...(T.po ?? []).map(([, r]) => (typeof r === 'number' ? r : 0)));
+  const floor = n - (T.down2 || 3), L = up && rank <= up ? up : Math.min(rank + 2, floor), at = L === 1 ? '1st' : `${ordinal(L)} or higher`;
+  const [short, say] = L <= up ? ['promotion', `win promotion: finish ${at}`] : L <= lad ? ['a play-off place', `reach the promotion play-offs: finish ${at}`]
+    : L <= n / 2 ? ['the top half', `finish in the top half, ${at}`] : L < floor ? ['a safe place in mid-table', `finish safely in mid-table, ${at}`] : ['staying up', `stay up: ${at}`];
+  return { L, rank, n, short, say: `${say}.` };
+}
+/** The coach's second tier's play-offs as played: the ladder (tiers.js ladder's shape) and the relegation play-offs. */
+function upResult(S) {
+  const si = S.stages.findIndex((x) => x.kind === 'up'), st = S.stages[si];
+  if (!st?.made) return { lad: null, po: [] };
+  const tie = (x) => ({ hi: x.hi, lo: x.lo, w: x.w, g: x.agg ?? null });
+  const rs = st.ties.map((r) => r.map((i) => tie(S.ties[i]))), lad = rs.filter((_, k) => !st.rounds[k].po);
+  return { lad: lad.length ? { ties: lad, w: lad.at(-1).map((x) => x.w) } : null, po: rs.find((_, k) => st.rounds[k].po) ?? [] };
+}
+/** The other division's table as it stands (or final): the same dice as the season it was played from, cut at the
+ * share of the coach's league season played. */
+export function otherTable(S) {
+  const O = S.other;
+  if (!O) return null;
+  const lf = S.fixtures.filter((f) => f.tie == null && f.cup == null && !f.eu), done = lf.filter((f) => f.s).length, all = T2.simTable(O.clubs, O.str, O.legs, O.seed);
+  const upto = lf.length && done < lf.length ? Math.floor((all.rounds * done) / lf.length) : Infinity;
+  return { name: O.name, div: O.div, rows: upto === Infinity ? all.rows : T2.simTable(O.clubs, O.str, O.legs, O.seed, upto).rows, final: upto === Infinity };
+}
+/** The places that move in the coach's table, by its league's rules: club → 'up' (straight up), 'po' (a play-off for a
+ * place up, or the top flight's relegation play-off) or 'dn' (straight down). In a second tier the reserve sides are
+ * passed over; Argentina's last in the table and last on the three-season average (the seasons before the game's
+ * first from strength, E) go down. */
+export function placeMarks(D, c) {
+  const S = c.season, lg = S.league ?? c.league, T = T2.TIERS[lg], m = new Map();
+  if (!T || T.closed || !D.tiers?.[lg]) return m;
+  const tb = table(c), names = tb.map((r) => r.club), n = names.length;
+  if (S.div === 2) {
+    const res = new Set(D.tiers[lg].reserve), el = names.filter((x) => !res.has(x));
+    const po = [...(T.ladder ?? []).flatMap((r) => r.ties.flat()), ...(T.po ?? []).map(([, r]) => r)].filter((x) => typeof x === 'number');
+    el.forEach((x, i) => { if (T.up.includes(i + 1)) m.set(x, 'up'); else if (po.includes(i + 1)) m.set(x, 'po'); });
+    for (const x of names.slice(n - (T.down2 ?? 0))) m.set(x, 'dn');
+    return m;
+  }
+  names.forEach((x, i) => { if (T.down.includes(i + 1)) m.set(x, 'dn'); else if ((T.po ?? []).some(([p]) => p === i + 1)) m.set(x, 'po'); });
+  if (T.argentina && tb.some((r) => r.p)) {
+    const h = c.divs?.[lg]?.h ?? {}, avg = (r) => { const xs = [...(h[r.club] ?? [1.37 + 0.5 * (S.str[r.club] ?? 0), 1.37 + 0.5 * (S.str[r.club] ?? 0)]), r.pts / (r.p || 1)].slice(-3); return xs.reduce((s, x) => s + x, 0) / xs.length; };
+    m.set(names.at(-1), 'dn');
+    const low = tb.filter((r) => r.club !== names.at(-1)).sort((a, b) => avg(a) - avg(b))[0];
+    if (low) m.set(low.club, 'dn');
+  }
+  return m;
+}
+export const upRoundName = SE.upRound;
+/** The season end's moves for the page: the words (tiers.js moveWords) and where the coach's club plays next. */
+export function movesNow(D, c) {
+  const mv = c.moves, S = c.season;
+  if (!mv || mv.label !== S.label || mv.league !== c.league) return null;
+  const T = T2.TIERS[mv.league], words = T2.moveWords(T, mv, lgShortOf(D, mv.league)), rec = c.seasons.at(-1);
+  const next = c.phase === 'sacked' ? null : `Next season ${c.club} play in the ${c.div === 2 ? T.name : lgShortOf(D, c.league)}.`;
+  return { words, next, move: rec?.move ?? null, title: S.div === 2 ? `Up and down: the ${T.name}` : `Up and down: the ${lgShortOf(D, mv.league)}` };
+}
+/** A season's end in every country (v1.1 row 9): the coach's from his season (its table, its play-offs, the other
+ * division's season played from strength as his was planned), the others' from strength (tiers.js); who goes up and
+ * down by each league's rules, the third tier's swaps, the lifts, Argentina's average. Returns the coach's country's
+ * moves. */
+export function worldEnd(D, c, tb) {
+  const S = c.season, world = {};
+  let mine = null;
+  for (const lg of Object.keys(T2.TIERS)) {
+    const T = T2.TIERS[lg], R = D.tiers?.[lg];
+    if (T.closed || !R || !D.leagues.includes(lg)) continue;
+    const d = divsOf(D, c, lg), seed = T2.seedOf(c.seed, lg, c.idx, c.jobs?.length ?? 1), me = lg === c.league && S.league === lg;
+    const str = { ...lifted(D, c, lg), ...(me ? S.str : {}) };
+    let t1, t2, lad = null, po = null, ppg = null;
+    if (me && S.div === 2) {
+      t2 = tb.map((r) => r.club); t1 = S.up?.top ?? T2.topSim(d.t1, str, T2.TOP_LEGS[lg] ?? 2, seed); ppg = S.up?.ppg ?? null;
+      ({ lad, po } = upResult(S));
+    } else if (me) {
+      t1 = tb.map((r) => r.club);
+      ({ t2, lad } = S.other?.t2 ? S.other : T2.tierSim(T, d.t2, R.reserve, str, seed));
+      // the relegation play-offs as played (a save from before row 9 played them against the cup pool's stand-ins: the
+      // tier's real club takes the stand-in's place, and its result)
+      const ps = S.stages.findIndex((x) => x.kind === 'po'), real = T2.poOf(T, t1, t2, R.reserve, lad);
+      if (ps >= 0 && S.stages[ps].made) po = S.stages[ps].ties[0].map((i, j) => { const x = S.ties[i], lo = real[j]?.[1] ?? x.lo; return { hi: x.hi, lo, w: x.w === x.hi ? x.hi : lo, g: x.agg ?? null }; });
+      if (T.argentina) ppg = Object.fromEntries(tb.map((r) => [r.club, r.pts / (r.p || 1)]));
+    } else {
+      const rows = T2.simTable(d.t1, str, T2.TOP_LEGS[lg] ?? 2, T2.seedOf(seed, 't1')).rows;
+      t1 = rows.map((r) => r.club);
+      ({ t2, lad } = T2.tierSim(T, d.t2, R.reserve, str, seed));
+      if (T.argentina) ppg = Object.fromEntries(rows.map((r) => [r.club, r.pts / (r.p || 1)]));
+    }
+    if (T.argentina) {
+      d.h ??= Object.fromEntries(d.t1.map((n) => [n, [1.37 + 0.5 * (str[n] ?? 0), 1.37 + 0.5 * (str[n] ?? 0)].map(r3)]));
+      for (const [n, x] of Object.entries(ppg ?? {})) d.h[n] = [...(d.h[n] ?? []), r3(x)].slice(-3);
+    }
+    const mv = T2.endOf(T, t1, t2, R.reserve, lad, po, str, seed, d.h ?? null);
+    const cand = [...new Set([...cupPool(D, lg), ...d.t3])].filter((n) => !d.t1.includes(n) && !d.t2.includes(n));
+    const nd = T2.applyMoves(T, d, mv, t2, cand, str, seed), lift = d.lift ?? {};
+    for (const n of Object.keys(lift)) { lift[n] = r3(lift[n] * T2.LIFT.fade); if (Math.abs(lift[n]) < 0.02) delete lift[n]; }
+    for (const n of mv.up) lift[n] = T2.LIFT.up;
+    for (const n of mv.down) lift[n] = -T2.LIFT.down;
+    if (d.h) { for (const n of mv.down) delete d.h[n]; for (const n of mv.up) d.h[n] = []; }
+    Object.assign(d, { t1: nd.t1, t2: nd.t2, t3: nd.t3.slice(-40), lift });
+    world[lg] = { up: mv.up, down: mv.down, rise: nd.rise, gone: nd.gone };
+    if (me) mine = { league: lg, label: S.label, name: T.name, div: S.div, up: mv.up, down: mv.down, po: mv.po.map((x) => ({ hi: x.hi, lo: x.lo, w: x.w, g: x.g ?? null })), lad: lad?.w ?? [], rise: nd.rise, gone: nd.gone, t2: S.div === 2 ? null : t2 };
+  }
+  c.world = world;
+  c.moves = mine;
+  return mine;
 }
 /** What season.js needs to play the other matches: the career's dice, club strength (a neutral ground has no home
  * edge), extra time from strength (cup.js), and shootouts from each side's takers and keeper. */
@@ -300,8 +479,8 @@ export function ctxOf(D, c) {
   const S = c.season, str = (x) => S.str[x] ?? 0, eu = (x) => S.eu?.str?.[x] ?? 0;
   return {
     rnd: () => rand(c), str: S.str, tier: (x) => S.tier?.[x] ?? 1,
-    score: (h, a, f) => (f?.eu ? scoreOf(c, eu(h), eu(a), f.n, EU.edge) : scoreOf(c, str(h), str(a), f?.n)),
-    extra: (h, a, f) => (f?.eu ? K.extraTime((l) => poisson(c, l), eu(h), eu(a)) : K.extraTime((l) => poisson(c, l), str(h), str(a))),
+    score: (h, a, f) => (f?.eu ? scoreOf(c, eu(h), eu(a), f.n, EU.edge) : scoreOf(c, str(h), str(a), f?.n, 0.1, K.GOALS.league)),
+    extra: (h, a, f) => (f?.eu ? K.extraTime((l) => poisson(c, l), eu(h), eu(a)) : K.extraTime((l) => poisson(c, l), str(h), str(a), K.GOALS.league)),
     pens: (h, a) => { const x = sideOf(D, c, h), y = sideOf(D, c, a); return K.shootout(() => rand(c), x.men, y.men, x.keeper, y.keeper).pen; },
   };
 }
@@ -457,7 +636,7 @@ function bodyOf(D, id, day) { const gk = who(D, id)?.role === 'GK'; return { gk,
  * first round, after pre-season (sharpness .8 from the friendlies, full fitness). */
 export function newCareer(D, { league, club, slot = 1, seed = Math.floor(Math.random() * 2 ** 31) }) {
   guessAges(D);
-  const c = { v: SCHEMA, slot, seed, league, club, idx: 0, rng: seed >>> 0, template: 'balanced', focus: null, rest: [], team: fromClub(D, club), players: {}, inbox: [], seasons: [], live: null, settle: 0, phase: 'plan', promises: [], made: [], end: null, others: null, gone: [], debuts: [], loans: {}, abroad: {}, tw: null };
+  const c = { v: SCHEMA, slot, seed, league, club, div: 1, idx: 0, rng: seed >>> 0, template: 'balanced', focus: null, rest: [], team: fromClub(D, club), players: {}, inbox: [], seasons: [], live: null, settle: 0, phase: 'plan', promises: [], made: [], end: null, others: null, gone: [], debuts: [], loans: {}, abroad: {}, tw: null };
   c.jobs = [{ club, league, label: null }];
   c.chem = {};
   c.offers = [];
@@ -672,7 +851,7 @@ export function dutyText(ps, day) {
   const u = ps?.duty;
   if (!u || day >= u.back) return null;
   const T = u.tour && I.TOURNEYS.find((t) => t.key === u.tour), at = T ? ` at the ${T.name}` : '';
-  const back = T && !u.told ? 'back three or four weeks after their last match' : `back for training ${dateText(u.back)}`;
+  const back = T && !u.told ? `back ${T.mid ? 'two or three days' : 'three or four weeks'} after their last match` : `back for training ${dateText(u.back)}`;
   return day < u.from ? `Called up by ${u.team}${at}: leaves ${dateText(u.from)}, ${back}` : `Away with ${u.team}${at}, ${back}`;
 }
 const NO_DRILLS = [0, 0, 0, 0, 0, 0];
@@ -695,13 +874,14 @@ function nationsOf(D, c, out) {
 }
 /** Each nation's squad for window W (and at a tournament, how far its team goes), named from the men at the game's
  * clubs; the save keeps each nation's squad to carry over. Returns {nat: {went, named, pulled, u21, hurt, t, n}} for
- * the nations of the coach's men. only: the tournaments' nations alone (the summer, when the club is on holiday). */
+ * the nations of the coach's men. only: the tournaments' nations alone (the summer, when the club is on holiday, or a
+ * tournament with no window of its own). */
 export function nationSquads(D, c, W, out, only = false, all = false) {
   const by = nationsOf(D, c, out), mem = (c.intl ??= { last: null, sq: {} }), str = {}, tours = {}, res = {}, mine = (id) => Boolean(c.players[id]);
   for (const [nat, men] of Object.entries(by)) str[nat] = I.strengthOf(men.map((m) => m.lv));
-  if (W.tour) for (const T of I.TOURNEYS) if (T.from === W.a) {
+  for (const T of W.tours ?? []) {
     const teams = I.entrants(T, str), r = I.playTourney(T, teams, str, (k) => dice(c, `cup${T.key}:${W.id}:${k}`));
-    for (const k of teams) tours[k] = { T, ...r[k] };
+    for (const k of teams) tours[k] ??= { T, ...r[k] };
   }
   for (const [nat, men] of Object.entries(by)) {
     const t = tours[nat] ?? null;
@@ -718,11 +898,19 @@ export function nationSquads(D, c, W, out, only = false, all = false) {
   return res;
 }
 /** The duty a call-up gives one of his men: where, the days away, his team's match days, whether he is in its eleven
- * (most of the minutes), the squad's size, and the jet lag he brings home. */
+ * (most of the minutes), the squad's size, and the jet lag he brings home. After a summer tournament the weeks off
+ * (restAfter); after one in the European season (the Asian Cup of December 2027, the World Cup of January 2035) back
+ * as from a window, a day after his team's last match and one or two of travel, with the host's time zone in his legs
+ * (E: the clubs need them; RSTP Annexe 1's 24 or 48 hours). */
 function dutyOf(D, c, nat, r, id, W, u21 = false) {
   const same = I.sameConf(nat, c.league), list = u21 ? r.u21 : r.went, gk = (x) => who(D, x)?.role === 'GK', lv = (x) => r.men.find((m) => m.id === x)?.lv ?? 0;
   const base = { nat, team: `${I.natName(nat)}${u21 ? ' Under-21s' : ''}`, top: I.topEleven(list, lv, gk).has(id), k: u21 ? 23 : r.n, same, mins: 0, caps: 0 };
-  if (r.t) return { ...base, from: r.t.T.from, back: r.t.days.at(-1) + I.restAfter(r.t.stage), games: r.t.days, tour: r.t.T.key, stage: r.t.stage, lag: 0 };
+  if (r.t) {
+    const T = r.t.T, end = r.t.days.at(-1), t = { from: T.from, games: r.t.days, tour: T.key, stage: r.t.stage };
+    if (!T.mid) return { ...base, ...t, back: end + I.restAfter(r.t.stage), lag: 0 };
+    const host = T.hosts[0] ?? nat, near = I.sameConf(host, c.league);
+    return { ...base, ...t, same: near, back: end + 1 + (near ? 1 : 2), lag: I.jetLag(host, c.league).days, mid: true };
+  }
   return { ...base, from: W.a, back: I.backDay(W, same), games: W.games, lag: I.jetLag(nat, c.league).days, u21 };
 }
 /** Short names for a list of men: each surname, or the whole name where two in the list share one (QA sweep 2: "Borja
@@ -732,33 +920,41 @@ export function namer(D, ids) {
   for (const id of ids) if (id != null) by.set(sn(id), (by.get(sn(id)) ?? new Set()).add(Number(id)));
   return (id) => ((by.get(sn(id))?.size ?? 0) > 1 ? who(D, id)?.name ?? sn(id) : sn(id));
 }
+/** "a, b and c". */
+const andList = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs[0] ?? '');
 /** "Saka, Rice and Madueke (England); Saliba (France)". */
 function byNation(D, list) {
   const g = {}, nm = namer(D, list.map(([id]) => id));
   for (const [id, team] of list) (g[team] ??= []).push(nm(id));
   return Object.entries(g).map(([team, n]) => `${n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n.at(-1)}` : n[0]} (${team})`).join('; ');
 }
-/** A day of the coach's real calendar: FIFA's notice comes 15 days before a window, and the nations name their men. A
- * window after his season's last match is the summer's (nextSeason). */
+/** A day of the coach's real calendar: FIFA's notice comes 15 days before a window (before its first release day), and
+ * the nations name their men. A window after his season's last match is the summer's (nextSeason). A tournament with no
+ * window of its own says nothing to a club none of whose men it takes. */
 function intlDay(D, c, day) {
   const last = c.season.rounds.at(-1)?.day ?? day;
   for (const W of I.windowsNear(day)) {
-    if (day < W.a - I.NOTICE || day >= W.a || (c.intl?.last ?? -1) >= W.id || W.a > last) continue;
-    const res = nationSquads(D, c, W, (ps) => Boolean(ps.inj)), went = [], u21 = [], pulled = [], hurt = [], tour = [];
+    if (day < W.call - I.NOTICE || day >= W.call || (c.intl?.last ?? -1) >= W.id || W.call > last) continue;
+    const res = nationSquads(D, c, W, (ps) => Boolean(ps.inj), Boolean(W.solo)), went = [], u21 = [], pulled = [], hurt = [], tour = [], Ts = new Map();
     for (const [nat, r] of Object.entries(res)) {
       const name = I.natName(nat);
-      for (const id of r.went) if (c.players[id]) { c.players[id].duty = dutyOf(D, c, nat, r, id, W); (r.t ? tour : went).push([id, r.t ? `${name}, ${r.t.T.name}` : name]); }
+      for (const id of r.went) if (c.players[id]) { c.players[id].duty = dutyOf(D, c, nat, r, id, W); (r.t ? tour : went).push([id, name, r.t?.T.name]); if (r.t) Ts.set(r.t.T.key, r.t.T); }
       for (const id of r.u21) if (c.players[id]) { c.players[id].duty = dutyOf(D, c, nat, r, id, W, true); u21.push([id, name]); }
       for (const id of r.pulled) if (c.players[id]) pulled.push([id, name]);
       for (const id of r.hurt) hurt.push([id, name]);
     }
     c.intl.log = [...(c.intl.log ?? []), { w: W.id, went: went.length, u21: u21.length, tour: tour.length, pulled: pulled.length, hurt: hurt.length }].slice(-12);
+    if (W.solo && went.length + u21.length + tour.length + pulled.length + hurt.length === 0) continue;
     const when = `${dateText(W.a)} to ${dateText(W.b)}`, backs = [...new Set([...went, ...u21].map(([id]) => c.players[id].duty.back))].sort((a, b) => a - b);
-    const text = went.length + u21.length + tour.length === 0 ? `None of your men ${pulled.length + hurt.length ? 'leaves' : 'is called up'} for the international break (${when}).`
-      : `${tour.length && !went.length && !u21.length ? 'Called up for the summer tournaments' : `International call-ups for ${when}`}: ${[went.length && byNation(D, went), tour.length && byNation(D, tour), u21.length && `under-21s ${byNation(D, u21)}`].filter(Boolean).join('; ')}.`;
+    const Tl = [...Ts.values()], names = andList(Tl.map((T) => `the ${T.name}`)), mid = Tl.some((T) => T.mid), froms = [...new Set(Tl.map((T) => T.from))].sort((a, b) => a - b);
+    // a man's team in the list: his nation, and its tournament when two are on at once
+    const tl = tour.map(([id, n, t]) => [id, Tl.length > 1 ? `${n}, ${t}` : n]), brk = [went.length && byNation(D, went), u21.length && `under-21s ${byNation(D, u21)}`].filter(Boolean).join('; ');
+    const text = went.length + u21.length + tour.length === 0 ? `None of your men ${pulled.length + hurt.length ? 'leaves' : 'is called up'} for ${W.solo ? `the ${W.tours[0].name}` : `the international break (${when})`}.`
+      : !tour.length ? `International call-ups for ${when}: ${brk}.`
+      : `Called up for ${names}: ${byNation(D, tl)}.${brk ? ` For the international break (${when}): ${brk}.` : ''}`;
     const why = [
       went.length + u21.length && `They leave on ${dateText(W.a)} for up to ${W.games.length} matches and are back for training on ${backs.map((d) => dateText(d)).join(' or ')}${backs.length > 1 ? ' (a day later for those flying home from another continent)' : ''}.`,
-      tour.length && `The tournament men leave on ${dateText(W.a)} and come back three weeks after their team's last match, four after a semi-final or the final.`,
+      tour.length && `The tournament men leave on ${froms.map((d) => dateText(d)).join(' or ')} and come back ${mid ? "two or three days after their team's last match, as from a break: the tournament is in the middle of the season" : "three weeks after their team's last match, four after a semi-final or the final"}.`,
       pulled.length && `${byNation(D, pulled)} ${pulled.length > 1 ? 'were' : 'was'} named but pulled out, and ${pulled.length > 1 ? 'stay' : 'stays'} with you.`,
       hurt.length && `${byNation(D, hurt)} would have been called but ${hurt.length > 1 ? 'are' : 'is'} injured.`,
       'FIFA\'s rules give the clubs 15 days\' notice and make them let the men go.',
@@ -773,6 +969,7 @@ function dutyDay(D, c, id, ps, day, home) {
   const u = ps.duty, T = TEMPLATES.balanced;
   if (day === u.from && D && ps.inj) { // hurt between the call-up and the Monday: he stays
     event(c, `${who(D, id).name} stays: injured, he cannot join ${u.team}.`, 'His national team is told; he is treated here.', day);
+    u.stayed = day;
     delete ps.duty;
     dayStep(ps, day, null, T, NO_DRILLS, false);
     return;
@@ -808,13 +1005,13 @@ function dutyRoll(D, c, id, ps, day, set, hours, where) {
   injure(D, c, id, ps, day, draw(c, ps, rates, day, set), where, causesOf(D, c, id, ps, day, set));
   return true;
 }
-/** Back at the club: his jet lag starts (none after a tournament's weeks off); a tournament's weeks off cost what the
- * summer off costs everyone (E: nextSeason's .045 of fitness). */
+/** Back at the club: his jet lag starts (none after a summer tournament's weeks off); a summer tournament's weeks off
+ * cost what the summer off costs everyone (E: nextSeason's .045 of fitness); a tournament in the season costs nothing. */
 function backHome(D, c, id, ps, day, home) {
   const u = ps.duty;
   delete ps.duty;
   if (u.lag > 0) ps.lag = { until: u.back + u.lag, days: u.lag };
-  if (u.tour && !u.summer) ps.fit = Math.max(0, ps.fit - 0.045);
+  if (u.tour && !u.summer && !u.mid) ps.fit = Math.max(0, ps.fit - 0.045);
   if (D) home.push({ id, u });
 }
 /** Who is back today, and the tournament teams that went out, in words. */
@@ -830,16 +1027,18 @@ function homeWords(D, c, home, day) {
   for (const men of Object.values(teams)) {
     const [, u] = men[0], and = (xs) => (xs.length > 1 ? `${xs.slice(0, -1).join(', ')} and ${xs.at(-1)}` : xs[0]), backs = [...new Set(men.map(([, v]) => v.back))].sort((a, b) => a - b);
     event(c, `${u.team} ${I.stageWords(u.stage).replace(/^out/, 'are out')} at the ${I.TOURNEYS.find((t) => t.key === u.tour).name}: ${and(men.map(([id]) => who(D, id).name))} ${men.length > 1 ? 'are' : 'is'} back for training on ${backs.map((d) => dateText(d)).join(' or ')}.`,
-      `${men.map(([id, v]) => `${surname(who(D, id).name)}: ${v.caps ? `${plural(v.caps, 'match', 'matches')}, ${v.mins} minutes` : 'no minutes'}`).join('; ')}. After a tournament the men get three weeks off, four after a semi-final or the final.`, day);
+      `${men.map(([id, v]) => `${surname(who(D, id).name)}: ${v.caps ? `${plural(v.caps, 'match', 'matches')}, ${v.mins} minutes` : 'no minutes'}`).join('; ')}. ${u.mid ? 'In the middle of the season they come straight back.' : 'After a tournament the men get three weeks off, four after a semi-final or the final.'}`, day);
   }
 }
 /** The summer's tournaments for a club on holiday through them (a league that ends in May): who went, how far his
  * team got, the weeks off after it and the pre-season he misses (E: pre-season is the six weeks before the first
- * round; sharpness from .3 to the others' .8 and fitness as much of the summer's gain as the share he did). */
-function summerIntl(D, c, ended) {
-  const W = I.windowsNear(ended).find((w) => w.tour && w.a > ended && w.a <= c.day);
+ * round; sharpness from .3 to the others' .8 and fitness as much of the summer's gain as the share he did). A
+ * calendar-year league's winter (the Asian Cup of December 2027) is the same. began: the ended season's first match
+ * day; a tournament window the season's days did not reach (intlDay) is the summer's. */
+function summerIntl(D, c, ended, began = ended) {
+  const W = I.windowsNear(ended).find((w) => w.tour && w.call > began && w.call <= c.day && (c.intl?.last ?? -1) < w.id);
   if (!W) return;
-  const res = nationSquads(D, c, W, (ps) => ps.hist.some((h) => h.day <= W.a && h.day + h.days > W.a), true), first = c.season.rounds[0].day, lines = [];
+  const res = nationSquads(D, c, W, (ps) => ps.hist.some((h) => h.day <= W.call && h.day + h.days > W.call), true), first = c.season.rounds[0].day, lines = [];
   for (const [nat, r] of Object.entries(res)) for (const id of r.went) {
     const ps = c.players[id];
     if (!ps) continue;
@@ -852,7 +1051,8 @@ function summerIntl(D, c, ended) {
     lines.push(`${who(D, id).name} played for ${u.team} at the ${T.name} (${I.stageWords(u.stage)}; ${u.caps ? `he played in ${plural(u.caps, 'match', 'matches')}` : 'he did not play'}) and is back for training on ${dateText(u.back)}${share < 1 ? `, missing ${share <= 0 ? 'all six weeks' : `${plural(Math.round(42 * (1 - share)), 'day')} of the six weeks`} of pre-season` : ''}`);
   }
   c.intl.log = [...(c.intl.log ?? []), { w: W.id, went: 0, u21: 0, tour: lines.length, pulled: 0, hurt: 0, summer: true }].slice(-12);
-  if (lines.length) event(c, `The summer's tournaments: ${lines.join('; ')}.`, 'After a tournament the men get three weeks off, four after a semi-final or the final, so they come back short of sharpness and fitness, and miss that much of pre-season.');
+  const mid = W.tours.some((T) => T.mid);
+  if (lines.length) event(c, `${mid ? `Between the seasons, ${andList(W.tours.map((T) => `the ${T.name}`))}` : "The summer's tournaments"}: ${lines.join('; ')}.`, mid ? 'The men come back two or three days after their team\'s last match, short of sharpness, and miss that much of pre-season.' : 'After a tournament the men get three weeks off, four after a semi-final or the final, so they come back short of sharpness and fitness, and miss that much of pre-season.');
 }
 
 // ---------- injuries (research 4.7; P measured, E ours) ----------
@@ -1238,9 +1438,10 @@ export function minutesFrom(meta, setup, mine) {
   for (const id of Object.keys(minutes)) acts[id] = Math.round((acts[id] || 0) * 1000) / 1000;
   return { minutes, goals, acts };
 }
-/** Poisson goals from club strength, with a home edge of about .28 goals (research 4.3). */
+/** Poisson goals from club strength, with a home edge of about .28 goals (research 4.3); m: cup.js GOALS, the European
+ * scale unless a league's own is given. */
 function poisson(c, lam) { const L = Math.exp(-lam); let k = 0, p = rand(c); while (p > L) { k++; p *= rand(c); } return k; }
-function scoreOf(c, sh, sa, neutral = false, edge = 0.1) { const e = neutral ? 0 : edge; return [poisson(c, 1.4 * Math.exp(0.25 * (sh - sa) + e)), poisson(c, 1.4 * Math.exp(0.25 * (sa - sh) - e))]; }
+function scoreOf(c, sh, sa, neutral = false, edge = 0.1, m = K.GOALS.europe) { const e = neutral ? 0 : edge; return [poisson(c, m.base * Math.exp(m.k * (sh - sa) + e)), poisson(c, m.base * Math.exp(m.k * (sa - sh) - e))]; }
 const ownStrength = (D, c, t = c.team) => (xiNow(D, c, t) - c.season.lv[0]) / c.season.lv[1];
 /** After the coach's match: minutes, freshness, sharpness and familiarity for each man, the rest of the round from
  * club strength, the table, and what changed in words. Applying the same match twice does nothing. */
@@ -1261,7 +1462,7 @@ export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts =
   let lvl = SE.levelAfter(S, nf.f), extra = 0, kicks = null;
   const mine0 = ownStrength(D, c, team ?? c.team), them = S.str[nf.opp] ?? 0; // team: the sheet simMatch played (its gaps filled)
   if (lvl === 'et') {
-    nf.f.et = nf.home ? K.extraTime((l) => poisson(c, l), mine0, them) : K.extraTime((l) => poisson(c, l), them, mine0);
+    nf.f.et = nf.home ? K.extraTime((l) => poisson(c, l), mine0, them, K.GOALS.league) : K.extraTime((l) => poisson(c, l), them, mine0, K.GOALS.league);
     extra = 30;
     for (const id of onPitch(D, c, minutes)) minutes[id] += 30;
     lvl = SE.levelAfter(S, nf.f);
@@ -1400,7 +1601,7 @@ export function simMatch(D, c) {
     if (b >= 0) { used.add(b); minutes[setup.bench[b].id] = 90 - x.min; placeOf[setup.bench[b].id] = x.slot; } else minutes[x.id] = 90;
     x.off = b >= 0;
   }
-  const score = nf.home ? scoreOf(c, me, o, nf.neutral, eu ? EU.edge : 0.1) : scoreOf(c, o, me, nf.neutral, eu ? EU.edge : 0.1);
+  const gm = eu ? K.GOALS.europe : K.GOALS.league, score = nf.home ? scoreOf(c, me, o, nf.neutral, eu ? EU.edge : 0.1, gm) : scoreOf(c, o, me, nf.neutral, eu ? EU.edge : 0.1, gm);
   const goals = quickScorers(D, c, placeOf, minutes, score[nf.home ? 0 : 1], `scorer:${c.club}:${c.idx}:${nf.day}`);
   return applyMatch(D, c, { score, minutes, goals, injured: inj, rolled: xi, team: t });
 }
@@ -1625,7 +1826,7 @@ const down = (league, n) => (league === 'MLS' ? 0 : n >= 20 ? 3 : n >= 16 ? 2 : 
 /** The aim: the club's strength rank in its league at the season start, with two places of slack (E). */
 function aimOf(D, c) {
   const st = c.season.str, n = c.season.clubs.length, rank = 1 + c.season.clubs.filter((x) => st[x] > st[c.club]).length;
-  return aimFor(c.league, rank, n);
+  return c.season.div === 2 ? tierAim(T2.TIERS[c.league], rank, n) : aimFor(c.league, rank, n);
 }
 export function aimFor(league, rank, n) {
   const dn = down(league, n), floor = n - (dn || 3), L = Math.min(rank + 2, floor), at = `${ordinal(L)} or higher`;
@@ -2181,10 +2382,13 @@ const unrated = (D, league, min) => {
 const value0 = (D, p) => p.value ?? Math.min(M.fitValue(p.level, baseAge(p), p.role, p.league), unrated(D, p.league, p.min));
 /** A club's wealth: its pack squad's summed value. The budget and the wage band come from it. */
 const wealthOf = (D, name) => cached(D, `W:${name}`, () => (D.club.get(name)?.squad ?? []).reduce((t, p) => t + value0(D, p), 0));
-/** The coach's club's money: wealth, its rank in the league, the top of the wage band (wcap) and the budget in words. */
+/** The coach's club's money: wealth, its rank in the league, the top of the wage band (wcap) and the budget in words.
+ * In a second tier (c.div 2, the season the window works for) the club has tierMoney's share of its money, ranked
+ * against the tier's clubs (v1.1 row 9). */
 export function moneyOf(D, c) {
-  const clubs = D.clubs.filter((x) => x.league === c.league), W = wealthOf(D, c.club), rank = 1 + clubs.filter((x) => wealthOf(D, x.name) > W).length;
-  return { W, rank, n: clubs.length, wcap: M.wageCap(W, D.club.get(c.club)?.squad.length || 28), word: M.budgetWord(rank, clubs.length) };
+  const two = c.div === 2, clubs = two ? divsOf(D, c, c.league).t2 : topOf(D, c, c.league), W0 = wealthOf(D, c.club), rank = 1 + clubs.filter((x) => wealthOf(D, x) > W0).length;
+  const W = two ? W0 * tierMoney(c, tNext(c)) : W0;
+  return { W, rank, n: clubs.length, wcap: M.wageCap(W, D.club.get(c.club)?.squad.length || 28), word: M.budgetWord(rank, clubs.length), share: two ? tierMoney(c, tNext(c)) : 1 };
 }
 /** The season the market works for: on the season-end screen the next one (development has run), else this one. */
 const tNext = (c) => (c.phase === 'season-end' ? c.idx + 1 : c.idx);
@@ -2311,6 +2515,9 @@ function asksToLeave(D, c) {
  * the matches he was fit for, or when the bidder is half again as rich. The director sells a man outside the eleven
  * and the rotation at a fair fee, anyone at half again his worth (not a man of the eleven in January: no club sells
  * its eleven then), and a man who asked to leave at 80% of fair; he keeps the rest. */
+/** The summer after the coach's club goes down (v1.1 row 9, E: set so his relegated club comes back up about as often as
+ * the research's relegated clubs, 28% within a season; the research has no exodus figures). */
+export const DROP = { bid: 3 };
 function bidsFor(D, c) {
   const T = c.tw, mid = T.kind === 'mid', R = roles(D, c), our = xiNow(D, c, c.team), W = wealthOf(D, c.club), ret = new Set((c.end?.ret ?? []).map((r) => r.id)), out = [];
   const part = partOf(c.league), homes = homeLeagues(D), all = clubsAll(D).list.filter((x) => x.name !== c.club && (x.league !== c.league || (!mid && c.others?.[x.name]))).map((x) => ({ ...x, home: x.league === c.league, near: partOf(x.league) === part || BUYERS.has(partOf(x.league)), lv: clubXi(D, c, x.name) }));
@@ -2323,15 +2530,19 @@ function bidsFor(D, c) {
     // keeps him, as the club bought him to play (v1 QA: Singo, bought for EUR 13M in January with his deal running out,
     // went for EUR 35M that summer)
     const jan = !mid && ps.from != null && ps.j === c.idx;
-    const P = 0.15 * (age >= 21 && age <= 28 ? 1.5 : age >= 31 ? 0.5 : 1) * (lv > our ? 1.3 : lv < our - 0.05 ? 0.6 : 1) * (ps.ask ? 2.5 : spare ? 2 : 1) * (mid ? 0.3 : 1) * (jan ? 1 / 3 : 1);
+    // the summer after a drop to the second tier (v1.1 row 9): the men of the eleven's level draw DROP.bid times the
+    // bids, want the move and go at 80% of fair (relegation clauses), as the world's relegated clubs lose LIFT.down
+    const drop = !mid && c.div === 2 && c.downAt === c.idx + 1 && lv >= our - 0.05;
+    const P = 0.15 * (age >= 21 && age <= 28 ? 1.5 : age >= 31 ? 0.5 : 1) * (lv > our ? 1.3 : lv < our - 0.05 ? 0.6 : 1) * (ps.ask ? 2.5 : spare ? 2 : 1) * (mid ? 0.3 : 1) * (jan ? 1 / 3 : 1) * (drop ? DROP.bid : 1);
     if (dice(c, `bid:${T.key}:${k}`) >= P) continue;
     const worth = worthOf(D, c, k), fair = worth * M.leftShare(ps.until - c.idx, mid) * M.PREMIUM[role], fee = Math.round(fair * (0.85 + 0.55 * dice(c, `bidfee:${T.key}:${k}`)));
     const mine = homes[p.nat], can = all.filter((x) => (x.near || age >= 29 || mine?.has(x.league)) && (lv < our || x.W >= 0.7 * W) && Math.abs(x.lv - lv) <= 0.03 && fee <= M.BUDGET[T.kind] * x.W), home = can.filter((x) => x.home), away = can.filter((x) => !x.home);
     const from = home.length && (!away.length || dice(c, `bidhome:${T.key}:${k}`) < 0.5) ? home : away;
     if (!from.length) continue;
     const b = from[Math.floor(dice(c, `bidder:${T.key}:${k}`) * from.length)], got = role === 'backup' ? 1 : fitShare(c, ps) / ROLES[role].share;
-    const wants = b.lv > our + 0.01 ? `${b.name} are a step up` : got < 0.7 ? 'he is not playing enough here' : b.W > 1.5 * W ? `${b.name} can pay him more` : null;
+    const wants = b.lv > our + 0.01 ? `${b.name} are a step up` : drop ? `he will not play in the second tier` : got < 0.7 ? 'he is not playing enough here' : b.W > 1.5 * W ? `${b.name} can pay him more` : null;
     const [dir, why] = mid && role === 'key' && !ps.ask ? ['keep', 'he is in your eleven and the season is on']
+      : drop && fee >= 0.8 * fair ? ['sell', 'his contract lets him go for this fee now the club is down']
       : jan && !ps.ask && fee < 1.5 * worth ? ['keep', 'he only joined in January: the club bought him to play']
       : role !== 'key' && role !== 'rotation' && fee >= 0.9 * fair ? ['sell', `he is a ${ROLES[role].name} here and the fee is fair`]
       : fee >= 1.5 * worth ? ['sell', 'the fee is well above his worth, too good to turn down']
@@ -2896,13 +3107,18 @@ function endSeason(D, c) {
   event(c, `The board's review: aim ${rv.met ? 'met' : 'missed'}.`, rv.words);
   if (cw) event(c, `${S.cup.name}: ${cw.won ? 'you won it' : 'your run is over'}.`, cw.words);
   if (ew) event(c, `${S.eu.name}: ${ew.run.at === 5 ? 'you won it!' : 'your run is over'}.`, ew.words);
-  // next season's European places from this table (euFor reads it); a European title brings its own place
+  // who goes up and down, in every country (v1.1 row 9); the coach's club's next division and his board's word
+  const was = c.inbox[0], fire = moveEnd(D, c, tb, pos, me), mvNews = c.inbox.slice(0, was ? Math.max(0, c.inbox.indexOf(was)) : c.inbox.length);
+  // next season's European places from this table (euFor reads it); a European title brings its own place. A second
+  // tier coach's from the top flight's season as played from strength (S.up.top)
   const assoc = D.europe?.assoc?.[c.league];
-  if (assoc && augMay(c.league)) { const holder = S.eu?.winner === c.club ? { comp: S.eu.key === 'uecl' ? 'uel' : 'ucl', club: c.club } : null; c.euNext = { yi: S.yi + 1, league: c.league, holder: holder?.club ?? null, ...entrantsOf(D, assoc, tb.map((r) => r.club), S.cup?.winner ?? null, holder) }; }
+  if (assoc && augMay(c.league)) { const holder = S.eu?.winner === c.club ? { comp: S.eu.key === 'uecl' ? 'uel' : 'ucl', club: c.club } : null; c.euNext = { yi: S.yi + 1, league: c.league, holder: holder?.club ?? null, ...entrantsOf(D, assoc, S.div === 2 ? S.up?.top ?? [] : tb.map((r) => r.club), S.cup?.winner ?? null, holder) }; }
   c.offers = offersAtEnd(D, c);
   if (c.offers.length) event(c, `${c.offers.length === 1 ? `${c.offers[0].club} want` : `${plural(c.offers.length, 'club')} want`} you as their coach.`, `${c.offers.map((o) => `${o.club} (${D.lgname(o.league).replace(/ \(.*\)$/, '')})`).join(', ')}. Answer on the season's page: take one and you move there for next season; turn them down and you stay.`);
   for (const pr of c.promises) event(c, `Your promise to ${surname(who(D, pr.id).name)} lapses.`, 'The season ended before it fell due, so nobody holds it against him or you.');
   c.promises = [];
+  // the news so far: a coach let go below keeps it and loses the summer's business news, which is the club's now
+  const sofar = new Set(c.inbox);
   const E = seasonEnd(D, c), deb = (c.debuts ?? []).map((id) => who(D, id)?.name).filter(Boolean);
   c.seasons.at(-1).debuts = deb;
   if (E.ret.length) event(c, `${plural(E.ret.length, 'man', 'men')} of yours ${E.ret.length === 1 ? 'retires' : 'retire'}: ${E.ret.map((r) => surname(who(D, r.id).name)).join(', ')}.`, E.ret.map((r) => `${who(D, r.id).name} retires${r.why ? ` ${r.why}` : ''}.`).join(' '));
@@ -2910,6 +3126,48 @@ function endSeason(D, c) {
   event(c, `The academy puts forward ${plural(E.youth.length, 'youngster')} for a first contract.`, `${E.youth.map((y) => { const m = who(D, y.id), b = ceilingOf(D, c, y.id); return `${m.name} (${posName(m)}${b ? `, the scouts see him reaching ${b[0]} to ${b[1]}` : ''})`; }).join('; ')}. Sign the ones you want on the season's page; the others go home.`);
   for (const id of E.back ?? []) { const ps = c.players[id]; if (ps?.loan) event(c, `${who(D, id).name} is back from his loan at ${ps.loan.club}.`, `${ps.loan.min ? `${num(ps.loan.min)} league minutes there` : 'He did not play there'}. Open his card to see how he changed.`); }
   openWindow(D, c, 'summer');
+  // who went up and down is the season end's news: on top of the summer's items (v1.1 row 9 QA: eight window items hid it)
+  if (mvNews.length) c.inbox = [...mvNews, ...c.inbox.filter((e) => !mvNews.includes(e))];
+  if (fire) {
+    // the board let him go with the club's fall: the summer's business is the club's now (as a sacking in the season)
+    c.sacked = { day: c.day, label: S.label, pos, of: tb.length, p: me.p, w: me.w, d: me.d, l: me.l, gf: me.gf, ga: me.ga, pts: me.pts, why: fire, club: c.club, league: c.league, weeks: 0, games: c.board.pts.length, end: true };
+    Object.assign(c, { phase: 'sacked', tw: null, move: null });
+    c.seasons.at(-1).sacked = true;
+    // the contracts, the academy's boys, the window, its bids and asks are the club's to settle (v1.1 QA: "6 contracts
+    // run out: offer new ones" under "The board of Hull City have sacked you")
+    c.inbox = c.inbox.filter((e) => sofar.has(e) || mvNews.includes(e));
+    event(c, `The board of ${c.club} have sacked you.`, fire);
+  }
+}
+/** The season's moves (worldEnd) for the coach: his club up, down, or staying; a relegated coach's board keeps him or
+ * lets him go (keepChance, E), a coach whose club falls out of the second tier goes. Returns the sacking's words, or
+ * null. */
+function moveEnd(D, c, tb, pos, me) {
+  const S = c.season, mv = worldEnd(D, c, tb), T = T2.TIERS[c.league];
+  c.seasons.at(-1).div = S.div ?? 1;
+  if (!mv) return null;
+  const top = lgShortOf(D, c.league), say = T2.moveWords(T, mv, top);
+  if (say) event(c, S.div === 2 ? `The ${T.name}'s season is over: who goes up.` : `The ${top}'s season is over: who goes down.`, say);
+  const rec = c.seasons.at(-1);
+  if (S.div === 2 && mv.up.includes(c.club)) {
+    rec.move = 'up';
+    Object.assign(c, { div: 1, downAt: null });
+    event(c, `Promoted: ${c.club} go up to the ${top}!`, `The board are delighted. Next season ${c.club} play in the ${top}.`);
+    return null;
+  }
+  if (S.div === 2 && mv.gone.includes(c.club)) {
+    rec.move = 'out';
+    return `${c.club} go down to the third tier, ${ordinal(pos)} of ${tb.length} in the ${T.name}. The board want a new coach for the climb back.`;
+  }
+  if (S.div !== 2 && mv.down.includes(c.club)) {
+    rec.move = 'down';
+    const p = keepChance(c.board.aim), keep = c.board.safe || dice(c, `keep:${c.idx}:${c.club}`) < p;
+    if (!keep) return `${c.club} go down to the ${T.name} after finishing ${ordinal(pos)} of ${tb.length}, where the aim was ${c.board.aim.short}. The board want a new coach for the second tier.`;
+    Object.assign(c, { div: 2, downAt: c.idx + 1 });
+    event(c, `Relegated: ${c.club} go down to the ${T.name}.`, `The board keep you for the climb back: next season ${c.club} play in the ${T.name}, with ${Math.round(100 * tierMoney(c, c.idx + 1))}% of this season's money${PARACHUTE[c.league] ? ' (parachute payments included)' : ''}.`);
+    return null;
+  }
+  return null;
 }
 /** Next season: the same league, a new calendar a year on, every man a year older and changed by it (development and
  * ageing at the season's end). Who retired or left goes; the academy's youngsters and any free agents come; the other
@@ -2950,7 +3208,7 @@ export function nextSeason(D, c) {
   const before = JSON.stringify(c.team.slots), pool = squadOf(D, c).filter((p) => !c.players[p.id].inj);
   fillSlots(D, c.team, pool);
   fillBench(D, c.team, pool);
-  const filled = before !== JSON.stringify(c.team.slots), ended = c.day;
+  const filled = before !== JSON.stringify(c.team.slots), ended = c.day, began = c.season.rounds[0]?.day ?? ended;
   c.season = buildSeason(D, c, c.idx, yi + 1);
   c.day = c.season.rounds[0].day - 7;
   c.now = c.day * 24 + 10;
@@ -2982,7 +3240,7 @@ export function nextSeason(D, c) {
     if (ps.duty && ps.duty.back <= c.day) delete ps.duty; // back over the summer
     delete ps.lag;
   }
-  summerIntl(D, c, ended);
+  summerIntl(D, c, ended, began);
   Object.assign(c, { phase: 'plan', live: null, rest: [] });
   advance(D, c);
   event(c, `Season ${c.season.label} starts.`, `First match ${dateText(nextFixture(c)?.day ?? c.season.rounds[0].day)}. Your players are a year older and changed over the summer: open a man's card to see how. Six weeks off cost a little of what they knew of your game.${c.season.note ? ` ${c.season.note}` : ''}`);
@@ -3001,7 +3259,7 @@ export function nextSeason(D, c) {
     // a change that rounds to nothing is not news: name only the clubs up or down by 0.1 or more
     const sg = (x) => `${x > 0 ? '+' : ''}${(x * 100).toFixed(1)}`, up = ch.filter(([, o]) => o.dl >= 0.0005).slice(0, 2), down = ch.filter(([, o]) => o.dl <= -0.0005).slice(-2).reverse();
     const say = (xs) => xs.map(([n, o]) => `${n} ${sg(o.dl)}`).join(', ');
-    event(c, `The other clubs did their business: ${plural(moved, 'new man', 'new men')} across the league.`, `${up.length || down.length ? `Their elevens' level since last season, ${[up.length && `most up: ${say(up)}`, down.length && `most down: ${say(down)}`].filter(Boolean).join('; ')}.` : 'Their elevens are much as they were.'}`);
+    event(c, `The other clubs did their business: ${plural(moved, 'new man', 'new men')} across the ${c.div === 2 ? lgShortOf(D, c.league) : 'league'}.`, `${up.length || down.length ? `Their elevens' level since last season, ${[up.length && `most up: ${say(up)}`, down.length && `most down: ${say(down)}`].filter(Boolean).join('; ')}.` : 'Their elevens are much as they were.'}`);
   }
   event(c, `The board's aim for the season: ${c.board.aim.say}`, `They meet you after the 6th and the 12th match.${c.board.pat > 1 ? ' After last season they will be quicker to act.' : ''}`);
   if (c.board.cup) event(c, `In the ${c.season.cup.name} they want you to ${c.board.cup.say.charAt(0).toLowerCase()}${c.board.cup.say.slice(1)}`, c.board.cup.why);
@@ -3028,7 +3286,9 @@ const keyed = (c, key) => mulberry((c.seed ^ Math.floor(hash(key) * 4294967296))
  * and not one he left in his last three jobs. */
 function market(D, c, key, share) {
   const skip = new Set([c.club, ...(c.jobs ?? []).slice(-3).map((j) => j.club)]);
-  return { clubs: clubLevels(D).filter((x) => !skip.has(x.name) && dice(c, `open:${key}:${x.name}`) < share), skip: [...skip] };
+  // the top flights as they stand (v1.1 row 9: a club gone down does not call; second-tier clubs calling is step 2)
+  const top = (x) => !c.divs?.[x.league] || c.divs[x.league].t1.includes(x.name);
+  return { clubs: clubLevels(D).filter((x) => !skip.has(x.name) && top(x) && dice(c, `open:${key}:${x.name}`) < share), skip: [...skip] };
 }
 const lastLevel = (D, c) => clubLevels(D).find((x) => x.name === (c.sacked?.club ?? c.club))?.level ?? 0.5;
 function offersAtEnd(D, c) {
@@ -3109,7 +3369,7 @@ export function declineOffer(D, c, i) {
 function joinClub(D, c, o, yi0 = null) {
   const from = c.club, mid = c.phase === 'sacked';
   // stage 3b's business stays with the old club: its men out on loan, any window, the January window already used
-  Object.assign(c, { club: o.club, league: o.league, others: null, made: [], players: {}, chem: {}, promises: [], rest: [], focus: null, debuts: [], end: null, injuries: 0, offers: [], sacked: null, live: null, move: null, gone: [], loans: {}, tw: null, twDone: null });
+  Object.assign(c, { club: o.club, league: o.league, div: 1, downAt: null, others: null, made: [], players: {}, chem: {}, promises: [], rest: [], focus: null, debuts: [], end: null, injuries: 0, offers: [], sacked: null, live: null, move: null, gone: [], loans: {}, tw: null, twDone: null });
   c.jobs = [...(c.jobs ?? []), { club: o.club, league: o.league, label: null, from }];
   let S = null;
   // a season he still has a match in: the league's last round can be a play-off or a final his club is not in, and
@@ -3194,7 +3454,7 @@ function argOld(S) {
 }
 /** Saves this version can open: its own, and versions 1 (stage 0), 2 (stage 1), 3 (stage 2), 4 (stage 3a) and 5
  * (stage 3b), which it brings up to date. */
-export const canLoad = (raw) => Boolean(raw && [1, 2, 3, 4, 5, SCHEMA].includes(raw.v) && raw.season);
+export const canLoad = (raw) => Boolean(raw && [1, 2, 3, 4, 5, 6, SCHEMA].includes(raw.v) && raw.season);
 /** A saved career, checked: an unknown schema or a club the pack no longer has opens nothing. A version 1 save gets
  * the stage 1 fields: no injuries, no history, the loads of a man in his usual week. A version 2 save gets stage 2:
  * normal confidence, trust .5, no promises, and a board whose aim is set now, with its form from this season's results
@@ -3236,13 +3496,22 @@ export function load(D, raw) {
     for (const f of S.fixtures) if (f.st == null) Object.assign(f, { t: 0, st: 0, k: f.r });
     raw.board.cup ??= null;
     raw.board.eu ??= null;
-    Object.assign(raw, { v: SCHEMA, jobs: raw.jobs ?? [{ club: raw.club, league: raw.league, label: raw.seasons[0]?.label ?? S.label }], chem: raw.chem ?? {}, offers: raw.offers ?? [] });
+    Object.assign(raw, { v: 6, jobs: raw.jobs ?? [{ club: raw.club, league: raw.league, label: raw.seasons[0]?.label ?? S.label }], chem: raw.chem ?? {}, offers: raw.offers ?? [] });
     for (const x of raw.seasons) Object.assign(x, { club: x.club ?? raw.club, aimL: x.aimL ?? raw.board.aim.L, n: x.n ?? x.of });
     if (raw.phase === 'sacked' && raw.sacked) {
       const z = raw.sacked;
       Object.assign(z, { club: raw.club, league: raw.league, weeks: 0 });
       raw.seasons.push({ label: z.label, league: raw.league, club: raw.club, pos: z.pos, of: z.of, p: z.p, w: z.w, d: z.d, l: z.l, gf: z.gf, ga: z.ga, pts: z.pts, champion: null, scorers: [], minutes: [], settle: raw.settle, injuries: raw.injuries ?? 0, board: { aim: raw.board.aim.say, met: false, words: z.why }, sacked: true, aimL: raw.board.aim.L, n: z.of });
     }
+  }
+  if (raw.v === 6) {
+    // v1.1 row 9: every club is where the pack has it (the divisions, c.divs, are made from the pack at the first
+    // season's end that needs them), the coach in the top flight. The season in play keeps its relegation play-off
+    // against the cup pool's stand-in; at its end the second tier's real club takes the stand-in's place and result
+    // (worldEnd), and its second tier's season is played then (no S.other)
+    raw.v = SCHEMA;
+    raw.div ??= 1;
+    raw.season.div ??= 1;
   }
   argOld(raw.season);
   register(D, raw);
