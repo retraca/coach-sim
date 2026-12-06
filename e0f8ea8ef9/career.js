@@ -13,7 +13,7 @@ import * as I from './intl.js';
 import * as T2 from './tiers.js';
 import * as CC from './ccup.js';
 
-export const SCHEMA = 7; // 2: injuries (stage 1); 3: confidence, trust, promises and the board (stage 2); 4: seasons that change the squad (stage 3a); 5: transfers, loans and the windows (stage 3b); 6: real formats, cups, offers and chemistry (stage 3c); 7: second tiers, promotion and relegation (v1.1 row 9); load() migrates 1-6
+export const SCHEMA = 8; // 2: injuries (stage 1); 3: confidence, trust, promises and the board (stage 2); 4: seasons that change the squad (stage 3a); 5: transfers, loans and the windows (stage 3b); 6: real formats, cups, offers and chemistry (stage 3c); 7: second tiers, promotion and relegation (v1.1 row 9); 8: the other clubs' men out (v1.1 row 13); load() migrates 1-7
 export const SLOTS = [1, 2, 3];
 
 // ---------- principles ----------
@@ -684,18 +684,19 @@ export function worldEnd(D, c, tb) {
   return mine;
 }
 /** What season.js needs to play the other matches: the career's dice, club strength (a neutral ground has no home
- * edge), extra time from strength (cup.js), and shootouts from each side's takers and keeper. */
+ * edge) with the men each club has that day (absShift), extra time from strength (cup.js), and shootouts from each
+ * side's takers and keeper. */
 export function ctxOf(D, c) {
-  const S = c.season, str = (x) => S.str[x] ?? 0, eu = (x) => S.eu?.str?.[x] ?? 0;
-  // a continental cup's match on its own scale and home edge (ccFor)
-  const ccU = (f) => (f?.cc ? S.cc?.find((U) => U.key === f.cc) : null), cs = (U, x) => U.str[x] ?? 0;
-  return {
+  const S = c.season, at = { d: null }, str = (x) => (S.str[x] ?? 0) + absShift(D, c, x, at.d, S.lv[1]), eu = (x) => (S.eu?.str?.[x] ?? 0) + absShift(D, c, x, at.d, EU.sd);
+  // a continental cup's match on its own scale and home edge (ccFor), the men each club has that day too
+  const ccU = (f) => (f?.cc ? S.cc?.find((U) => U.key === f.cc) : null), cs = (U, x) => (U.str[x] ?? 0) + absShift(D, c, x, at.d, EU.sd);
+  return absCtx(D, c, at, {
     rnd: () => rand(c), str: S.str, tier: (x) => S.tier?.[x] ?? 1,
     // the club cups (Europe's and the others') on the Elo scale with GOALS.europe, the league on its own (GOALS.league)
     score: (h, a, f) => { const U = ccU(f); return U ? scoreOf(c, cs(U, h), cs(U, a), f.n, U.edge) : f?.eu ? scoreOf(c, eu(h), eu(a), f.n, EU.edge) : scoreOf(c, str(h), str(a), f?.n, 0.1, K.GOALS.league); },
     extra: (h, a, f) => { const U = ccU(f); return U ? K.extraTime((l) => poisson(c, l), cs(U, h), cs(U, a)) : f?.eu ? K.extraTime((l) => poisson(c, l), eu(h), eu(a)) : K.extraTime((l) => poisson(c, l), str(h), str(a), K.GOALS.league); },
     pens: (h, a) => { const x = sideOf(D, c, h), y = sideOf(D, c, a); return K.shootout(() => rand(c), x.men, y.men, x.keeper, y.keeper).pen; },
-  };
+  });
 }
 /** A club's eleven as shootout takers, with their abilities now. */
 const sideOf = (D, c, name, ids = xiIds(D, name === c.club ? c.team : clubTeam(D, c, name))) => K.takersOf(D, ids, (p) => viewOf(D, c, p.id)?.a ?? p.a);
@@ -1035,7 +1036,7 @@ function runDays(c, nf, T, per, rest, players = c.players, D = null) {
   const g = nf.day - c.day, slots = daysOf(g, T);
   for (let i = 1; i <= g; i++) {
     const day = c.day + i, home = [];
-    if (D) intlDay(D, c, day);
+    if (D) { intlDay(D, c, day); othersTo(D, c, day); }
     for (const [id, ps] of Object.entries(players)) {
       if (ps.inj && day >= ps.inj.until) heal(D, c, id, ps, day);
       if (ps.lag && day >= ps.lag.until) delete ps.lag;
@@ -1071,8 +1072,9 @@ export function dutyText(ps, day) {
 }
 const NO_DRILLS = [0, 0, 0, 0, 0, 0];
 /** Every nation's men at the game's clubs, best first: {id, g (keeper, defender, midfielder, forward), lv, age, out}.
- * out(ps): one of the coach's men the nation cannot call (injured on the call-up day). */
-function nationsOf(D, c, out) {
+ * out(ps): one of the coach's men the nation cannot call (injured on the call-up day); a man of the other clubs of his
+ * division is out when injured on day (v1.1 row 13). */
+function nationsOf(D, c, out, day = null) {
   const by = {}, seen = new Set();
   const add = (p) => {
     if (!p || seen.has(p.id)) return;
@@ -1080,7 +1082,7 @@ function nationsOf(D, c, out) {
     const nat = I.natOf(p.nat), club = nat && clubOf(D, c, p.id);
     if (!club || !D.club.has(club)) return;
     const ps = c.players[p.id];
-    (by[nat] ??= []).push({ id: p.id, g: I.GROUP[p.role] ?? 'FW', lv: levelOf(D, c, p.id), age: devAge(c, p), out: Boolean(ps && out(ps)) });
+    (by[nat] ??= []).push({ id: p.id, g: I.GROUP[p.role] ?? 'FW', lv: levelOf(D, c, p.id), age: devAge(c, p), out: Boolean(ps ? out(ps) : day != null && hurtOn(c, club, p.id, day)) });
   };
   for (const p of D.players) add(p);
   for (const p of c.made ?? []) add(p);
@@ -1092,7 +1094,7 @@ function nationsOf(D, c, out) {
  * the nations of the coach's men. only: the tournaments' nations alone (the summer, when the club is on holiday, or a
  * tournament with no window of its own). */
 export function nationSquads(D, c, W, out, only = false, all = false) {
-  const by = nationsOf(D, c, out), mem = (c.intl ??= { last: null, sq: {} }), str = {}, tours = {}, res = {}, mine = (id) => Boolean(c.players[id]);
+  const by = nationsOf(D, c, out, W.call), mem = (c.intl ??= { last: null, sq: {} }), str = {}, tours = {}, res = {}, mine = (id) => Boolean(c.players[id]);
   for (const [nat, men] of Object.entries(by)) str[nat] = I.strengthOf(men.map((m) => m.lv));
   for (const T of W.tours ?? []) {
     const teams = I.entrants(T, str), r = I.playTourney(T, teams, str, (k) => dice(c, `cup${T.key}:${W.id}:${k}`));
@@ -1150,7 +1152,8 @@ function intlDay(D, c, day) {
   const last = c.season.rounds.at(-1)?.day ?? day;
   for (const W of I.windowsNear(day)) {
     if (day < W.call - I.NOTICE || day >= W.call || (c.intl?.last ?? -1) >= W.id || W.call > last) continue;
-    const res = nationSquads(D, c, W, (ps) => Boolean(ps.inj), Boolean(W.solo)), went = [], u21 = [], pulled = [], hurt = [], tour = [], Ts = new Map();
+    const res = nationSquads(D, c, W, (ps) => Boolean(ps.inj), Boolean(W.solo), true), went = [], u21 = [], pulled = [], hurt = [], tour = [], Ts = new Map();
+    othersCalled(D, c, awayOf(D, c, W, res), day);
     for (const [nat, r] of Object.entries(res)) {
       const name = I.natName(nat);
       for (const id of r.went) if (c.players[id]) { c.players[id].duty = dutyOf(D, c, nat, r, id, W); (r.t ? tour : went).push([id, name, r.t?.T.name]); if (r.t) Ts.set(r.t.T.key, r.t.T); }
@@ -1175,6 +1178,25 @@ function intlDay(D, c, day) {
       'FIFA\'s rules give the clubs 15 days\' notice and make them let the men go.',
     ].filter(Boolean).join(' ');
     event(c, text, why, day);
+  }
+}
+/** The men each nation takes, by nation (v1.1 row 13): [from, back, why, ids], away from the day they leave to the day
+ * they are back for training, as his men are (dutyOf: the days are the nation's, whoever the man). */
+function awayOf(D, c, W, res) {
+  const out = [];
+  for (const [nat, r] of Object.entries(res)) for (const [list, u21] of [[r.went, false], [r.u21 ?? [], true]]) {
+    if (!list.length) continue;
+    const u = dutyOf(D, c, nat, r, list[0], W, u21), T = u.tour && I.TOURNEYS.find((t) => t.key === u.tour);
+    out.push([u.from, u.back, T ? `${u.team} at the ${T.name}` : u.team, list.map(Number)]);
+  }
+  return out;
+}
+/** The other clubs of his division lose their men away (awayOf) until they are back. */
+function othersCalled(D, c, away, day) {
+  const on = trackSet(c);
+  for (const [from, back, why, ids] of away) if (back > day) for (const id of ids) {
+    const x = clubOf(D, c, id);
+    if (on.has(x)) absAdd(D, c, x, [id, Math.max(from, day), back, 'nt', why], day);
   }
 }
 /** One day away: a match (his minutes from his place in the squad), a session with them, or rest and travel after
@@ -1245,29 +1267,65 @@ function homeWords(D, c, home, day) {
       `${men.map(([id, v]) => `${surname(who(D, id).name)}: ${v.caps ? `${plural(v.caps, 'match', 'matches')}, ${v.mins} minutes` : 'no minutes'}`).join('; ')}. ${u.mid ? 'In the middle of the season they come straight back.' : 'After a tournament the men get three weeks off, four after a semi-final or the final.'}`, day);
   }
 }
-/** The summer's tournaments for a club on holiday through them (a league that ends in May): who went, how far his
- * team got, the weeks off after it and the pre-season he misses (E: pre-season is the six weeks before the first
- * round; sharpness from .3 to the others' .8 and fitness as much of the summer's gain as the share he did). A
- * calendar-year league's winter (the Asian Cup of December 2027) is the same. began: the ended season's first match
- * day; a tournament window the season's days did not reach (intlDay) is the summer's. */
-function summerIntl(D, c, ended, began = ended) {
-  const W = I.windowsNear(ended).find((w) => w.tour && w.call > began && w.call <= c.day && (c.intl?.last ?? -1) < w.id);
-  if (!W) return;
-  const res = nationSquads(D, c, W, (ps) => ps.hist.some((h) => h.day <= W.call && h.day + h.days > W.call), true), first = c.season.rounds[0].day, lines = [];
+/** The tournaments between the seasons (a league that ends in May: the summer's; a calendar-year league's winter: the
+ * Asian Cup of December 2027): each nation's squad drawn for window W, and his men's duties with their teams' runs and
+ * their minutes. Returns {yi (the season it is for), w, mid, men: [[id, duty]]}, or null with no such window. */
+function summerDraw(D, c, W, out, yi) {
+  if (!W) return null;
+  // every tournament nation, the other clubs' men too (v1.1 row 13: all, or only the nations with a man of his)
+  const res = nationSquads(D, c, W, out, true, true), men = [];
   for (const [nat, r] of Object.entries(res)) for (const id of r.went) {
     const ps = c.players[id];
     if (!ps) continue;
     const u = dutyOf(D, c, nat, r, id, W);
     u.games.forEach((day) => { const m = I.minutesIn(u.top, ps.gk, u.k, dice(c, `ntm:${id}:${day}`)); u.mins += m; if (m) u.caps++; });
+    men.push([id, u]);
+  }
+  c.intl.log = [...(c.intl.log ?? []), { w: W.id, went: 0, u21: 0, tour: men.length, pulled: 0, hurt: 0, summer: true }].slice(-12);
+  return { yi, w: W.id, mid: W.tours.some((T) => T.mid), men, away: awayOf(D, c, W, res) };
+}
+/** At the season's end the nations name their men for the tournaments between the seasons (FIFA's 15 days' notice has
+ * come by then, P; the squads picked on the levels the season ended with, E): the news says who goes, and the draw is
+ * kept for next season's first day (summerIntl). Returns the news item, or null (v1.1 QA sweep 2: a club's tournament
+ * men had no word until next season's first day). */
+function summerAhead(D, c) {
+  const last = c.season.rounds.at(-1)?.day ?? c.day;
+  const W = I.windowsNear(last).find((w) => w.tour && w.call > last && w.call <= last + 120 && (c.intl?.last ?? -1) < w.id);
+  const A = summerDraw(D, c, W, (ps) => Boolean(ps.inj && ps.inj.until > W.call), c.season.yi + 1);
+  if (!A) return null;
+  c.intl.ahead = A;
+  if (!A.men.length) return null;
+  // the names in the title, each tournament's dates and nations in the words (the screenshot at 1280: four bold lines)
+  const Tl = W.tours.filter((T) => A.men.some(([, u]) => u.tour === T.key)), nm = namer(D, A.men.map(([id]) => id));
+  const each = Tl.map((T) => `The ${T.name}, ${dateText(T.start)} to ${dateText(T.end)}: ${byNation(D, A.men.filter(([, u]) => u.tour === T.key).map(([id, u]) => [id, u.team]))}.`);
+  event(c, `Called up for ${andList(Tl.map((T) => `the ${T.name}`))}: ${andList(A.men.map(([id]) => nm(id)))}.`,
+    `${each.join(' ')} They leave on ${dateText(W.call)}. ${A.mid ? "They come back two or three days after their team's last match." : "After their team's last match they get three weeks off, four after a semi-final or the final, so a long run costs part of pre-season."} FIFA's rules give the clubs 15 days' notice and make them let the men go.`);
+  return c.inbox[0];
+}
+/** Next season's first day: how far each of his tournament men's teams went, the weeks off after it and the pre-season
+ * he misses (E: pre-season is the six weeks before the first round; sharpness from .3 to the others' .8 and fitness as
+ * much of the summer's gain as the share he did). The draw is the season end's (summerAhead); a save from before it
+ * draws now. began: the ended season's first match day; a tournament window the season's days did not reach (intlDay)
+ * is the summer's. A man sold over the summer goes with his duty. */
+function summerIntl(D, c, ended, began = ended) {
+  const kept = c.intl?.ahead?.yi === c.season.yi ? c.intl.ahead : null;
+  if (c.intl) delete c.intl.ahead;
+  const W = kept ? null : I.windowsNear(ended).find((w) => w.tour && w.call > began && w.call <= c.day && (c.intl?.last ?? -1) < w.id);
+  const A = kept ?? summerDraw(D, c, W, (ps) => ps.hist.some((h) => h.day <= W.call && h.day + h.days > W.call), c.season.yi);
+  if (!A) return;
+  othersCalled(D, c, A.away ?? [], c.day);
+  const first = c.season.rounds[0].day, lines = [], names = new Set();
+  for (const [id, u] of A.men) {
+    const ps = c.players[id];
+    if (!ps) continue;
     const share = Math.min(1, Math.max(0, (first - u.back) / 42));
     Object.assign(ps, { sharp: 0.3 + 0.5 * share, fit: Math.max(0, ps.fit - 0.1 * (1 - share)) });
     if (u.back > c.day) ps.duty = { ...u, from: c.day, games: [], told: true, summer: true };
     const T = I.TOURNEYS.find((t) => t.key === u.tour);
+    names.add(T.name);
     lines.push(`${who(D, id).name} played for ${u.team} at the ${T.name} (${I.stageWords(u.stage)}; ${u.caps ? `he played in ${plural(u.caps, 'match', 'matches')}` : 'he did not play'}) and is back for training on ${dateText(u.back)}${share < 1 ? `, missing ${share <= 0 ? 'all six weeks' : `${plural(Math.round(42 * (1 - share)), 'day')} of the six weeks`} of pre-season` : ''}`);
   }
-  c.intl.log = [...(c.intl.log ?? []), { w: W.id, went: 0, u21: 0, tour: lines.length, pulled: 0, hurt: 0, summer: true }].slice(-12);
-  const mid = W.tours.some((T) => T.mid);
-  if (lines.length) event(c, `${mid ? `Between the seasons, ${andList(W.tours.map((T) => `the ${T.name}`))}` : "The summer's tournaments"}: ${lines.join('; ')}.`, mid ? 'The men come back two or three days after their team\'s last match, short of sharpness, and miss that much of pre-season.' : 'After a tournament the men get three weeks off, four after a semi-final or the final, so they come back short of sharpness and fitness, and miss that much of pre-season.');
+  if (lines.length) event(c, `${A.mid ? `Between the seasons, ${andList([...names].map((n) => `the ${n}`))}` : "The summer's tournaments"}: ${lines.join('; ')}.`, A.mid ? 'The men come back two or three days after their team\'s last match, short of sharpness, and miss that much of pre-season.' : 'After a tournament the men get three weeks off, four after a semi-final or the final, so they come back short of sharpness and fitness, and miss that much of pre-season.');
 }
 
 // ---------- injuries (research 4.7; P measured, E ours) ----------
@@ -1350,16 +1408,16 @@ function hazards(ps, age, set, day, x = 1) {
   return Object.entries(KINDS).map(([k, K]) => [k, (K[set] / 1000) * L * (K.muscle ? ageX(age) * (cong ? 1.32 : 1) : 1) * histX(ps, k, day)]);
 }
 const ageNow = (D, c, id) => { const p = who(D, id); return p ? ageOf(c, p) : null; };
-function gauss(c) { return Math.sqrt(-2 * Math.log(1 - rand(c))) * Math.cos(2 * Math.PI * rand(c)); }
+function gauss(r) { return Math.sqrt(-2 * Math.log(1 - r())) * Math.cos(2 * Math.PI * r()); }
 /** Which injury, and how long out. The dice: one for the kind, then the lay-off, then (hamstring) whether he keeps a
- * small loss of top speed after (half do, E). */
-function draw(c, ps, rates, day, set) {
-  const sum = rates.reduce((s, [, r]) => s + r, 0);
-  let u = rand(c) * sum, k = rates.at(-1)[0];
-  for (const [kk, r] of rates) { if (u < r) { k = kk; break; } u -= r; }
+ * small loss of top speed after (half do, E). r: the dice (the career's, or the other clubs' keyed ones). */
+function draw(c, ps, rates, day, set, r = () => rand(c)) {
+  const sum = rates.reduce((s, [, x]) => s + x, 0);
+  let u = r() * sum, k = rates.at(-1)[0];
+  for (const [kk, x] of rates) { if (u < x) { k = kk; break; } u -= x; }
   const K = KINDS[k], recur = k === 'hamstring' && (since(ps, 'hamstring', day) ?? 99) <= 60;
-  const days = K.days ? Math.round(K.days[0] + (K.days[1] - K.days[0]) * rand(c)) : Math.max(1, Math.round(K.med * LAYOFF * (set === 'ma' ? MATCH_SEV : 1) * Math.exp(K.sd * gauss(c)) * (recur ? RECUR : 1)));
-  return { k, days, recur, slow: k === 'hamstring' && rand(c) < 0.5 };
+  const days = K.days ? Math.round(K.days[0] + (K.days[1] - K.days[0]) * r()) : Math.max(1, Math.round(K.med * LAYOFF * (set === 'ma' ? MATCH_SEV : 1) * Math.exp(K.sd * gauss(r)) * (recur ? RECUR : 1)));
+  return { k, days, recur, slow: k === 'hamstring' && r() < 0.5 };
 }
 /** The doctor's word on how long: a range that holds the real return day, in days, weeks or months. */
 export function backIn(days) {
@@ -1529,6 +1587,249 @@ export const swapText = (D, swaps) => { const nm = namer(D, swaps.flatMap((s) =>
 /** His top speed after an injury (1 when nothing lingers). */
 export const speedOf = (ps) => (ps.slow ?? []).reduce((s, x) => s * x.f, 1);
 export const injuryName = (k) => KINDS[k]?.name ?? k;
+// ---------- the other clubs' absences (v1.1 row 13) ----------
+/** The other clubs of his division field the men they have, as he does: injured at his men's rates (training on
+ * their own calendar's week, matches for the eleven they field; the same kinds and lay-offs), away with their
+ * nations (the same squads the nations pick), and a man sent off against him banned for his club's next match. The
+ * save keeps only who is out: c.abs = {d: the last day rolled, x: {club: [[id, from, until, k, w]]}}, out from day
+ * from up to (not on) day until; k an injury kind (w 'tr' or 'ma'), 'nt' (w his team) or 'red'. Their men's load,
+ * history and congestion are not followed, so their hazards carry ABS.inj instead (E: sized so their injured a club
+ * on a match day match his men's in the same careers, careercheck); the minutes of the men who come on go to the
+ * eleven (E). No red cards in the matches played from strength: research gives no rate a club, and the yellow cards
+ * the engine shows in his matches alone cannot add up to a ban. */
+// on: off only for careercheck's measure of what it moves; log: careercheck's list of every man out, when set
+export const ABS = { on: true, inj: 1.13, log: null };
+const NOHIST = { hist: [] };
+const absOf = (c) => (c.abs ??= { d: null, x: {} });
+/** The clubs whose men the game follows out: his division's others. */
+const TRACK = new WeakMap();
+function trackSet(c) {
+  const S = c.season;
+  if (!S) return new Set();
+  let t = TRACK.get(S);
+  if (!t || t.club !== c.club) TRACK.set(S, (t = { club: c.club, set: new Set((S.clubs ?? []).filter((n) => n !== c.club)) }));
+  return t.set;
+}
+/** Each club's match days this season, sorted (a cup round drawn later adds its day). */
+const MDAYS = new WeakMap();
+function matchDays(S, x) {
+  let m = MDAYS.get(S);
+  if (!m || m.n !== S.fixtures.length) {
+    m = { n: S.fixtures.length, by: new Map() };
+    for (const f of S.fixtures) { const d = S.rounds[f.r].day; for (const y of [f.h, f.a]) if (y) { if (!m.by.has(y)) m.by.set(y, []); m.by.get(y).push(d); } }
+    for (const v of m.by.values()) v.sort((a, b) => a - b);
+    MDAYS.set(S, m);
+  }
+  return m.by.get(x) ?? [];
+}
+/** A club's hours of training on a day: the week between its matches (slotsFor), a recovery day half an hour for the
+ * squad (E: the men who played rest, the others make up), a normal week before its first match (the pre-season before
+ * it is in UNSEEN), none after its last or on a match day. */
+function trainHours(S, x, d) {
+  const ds = matchDays(S, x);
+  let i = 0;
+  while (i < ds.length && ds[i] < d) i++;
+  if (i >= ds.length || ds[i] === d) return 0;
+  const n = ds[i], p = i > 0 ? ds[i - 1] : n - 7;
+  if (d <= p) return 0;
+  const s = slotsFor(n - p)[d - p - 1];
+  return s === 'rec' ? 0.5 : HOURS[s] ?? 0;
+}
+/** A club's men with their hazards an hour in training and in matches: his men's rates by kind, age (muscles) and
+ * keeper, with ABS.inj on top. */
+const MEN = new WeakMap();
+function menOf(D, c, x) {
+  const o = c.others?.[x], ids = o ? o.sq.map(([id]) => Number(id)) : (D.club.get(x)?.squad ?? []).map((p) => p.id).filter((id) => clubOf(D, c, id) === x);
+  let m = MEN.get(c);
+  if (!m || m.idx !== c.idx || m.inj !== ABS.inj) MEN.set(c, (m = { idx: c.idx, inj: ABS.inj, by: new Map() }));
+  const key = `${ids.length}:${ids.reduce((s, id) => s + id, 0)}`;
+  let e = m.by.get(x);
+  if (!e || e.key !== key) {
+    e = { key, men: ids.map((id) => { const p = who(D, id), age = p ? ageOf(c, p) : null, L = UNSEEN * ABS.inj * (p?.role === 'GK' ? GK_RISK : 1);
+      const of = (set) => Object.entries(KINDS).map(([k, K]) => [k, (K[set] / 1000) * L * (K.muscle ? ageX(age) : 1)]), tr = of('tr'), ma = of('ma'), sum = (r) => r.reduce((s, [, v]) => s + v, 0);
+      return { id, tr, ma, trs: sum(tr), mas: sum(ma) }; }).filter((y) => who(D, y.id)) };
+    m.by.set(x, e);
+  }
+  return e.men;
+}
+/** A club's men out on a day: id -> his record. */
+function outMap(c, x, d) {
+  const m = new Map();
+  for (const r of c.abs?.x?.[x] ?? []) if (r[1] <= d && d < r[2] && !m.has(r[0])) m.set(r[0], r);
+  return m;
+}
+/** Injured on a day (not away, not banned): the nations do not call such a man. */
+const hurtOn = (c, x, id, d) => (c.abs?.x?.[x] ?? []).some((r) => r[0] === Number(id) && r[3] !== 'nt' && r[3] !== 'red' && r[1] <= d && d < r[2]);
+function absAdd(D, c, x, r, day) {
+  const A = absOf(c);
+  (A.x[x] ??= []).push(r);
+  ABS.log?.push([c.idx ?? 0, x, ...r]);
+  if ((MEAN.get(c)?.d ?? -Infinity) >= r[1]) MEAN.delete(c);
+  absNews(D, c, x, r, day);
+}
+/** n injuries among men by their hazard (s: 'trs' or 'mas'), each a different man, from keyed dice. */
+function hurtSome(D, c, x, men, set, key, day, from) {
+  const s = set === 'tr' ? 'trs' : 'mas', pool = [...men];
+  let tot = pool.reduce((a, y) => a + y[s], 0) * (set === 'tr' ? trainHours(c.season, x, day) : 1.5);
+  // the count: Poisson on the club's whole hazard
+  let u = dice(c, key), p = Math.exp(-tot), cum = p, n = 0;
+  while (u > cum && n < pool.length) { n++; p *= tot / n; cum += p; }
+  for (let j = 0; j < n && pool.length; j++) {
+    const w = pool.reduce((a, y) => a + y[s], 0);
+    let v = dice(c, `${key}:m${j}`) * w, k = pool.length - 1;
+    for (let i = 0; i < pool.length; i++) { if (v < pool[i][s]) { k = i; break; } v -= pool[i][s]; }
+    const y = pool.splice(k, 1)[0];
+    let q = 0;
+    const dr = draw(c, NOHIST, y[set], day, set, () => dice(c, `${key}:${j}:${q++}`));
+    absAdd(D, c, x, [y.id, from, from + dr.days, dr.k, set], day);
+  }
+  return n;
+}
+/** The other clubs' days up to day d: each club's training (one draw a club a day on the men there), and the records
+ * of the men back three weeks before it dropped (a match of the days before, settled late, still sees them). */
+export function othersTo(D, c, d) {
+  const S = c.season, A = absOf(c);
+  if (!S) return;
+  const lo = (A.d ??= Math.min(d, c.day) - 1) + 1;
+  if (d < lo) return;
+  for (let day = lo; day <= d; day++) for (const x of trackSet(c)) {
+    if (!trainHours(S, x, day)) continue;
+    const out = outMap(c, x, day);
+    hurtSome(D, c, x, menOf(D, c, x).filter((y) => !out.has(y.id)), 'tr', `ab:${x}:${day}`, day, day);
+  }
+  A.d = d;
+  for (const [x, rs] of Object.entries(A.x)) { const k = rs.filter((r) => r[2] > d - 21); if (k.length < rs.length) { if (k.length) A.x[x] = k; else delete A.x[x]; } }
+}
+/** A club's match on day d: the eleven it fields carries the match hazard for 90 minutes; an injury keeps a man out
+ * from the next day. */
+function matchRoll(D, c, x, d) {
+  if (!trackSet(c).has(x)) return;
+  const xi = new Set(xiIds(D, fielded(D, c, x, d)).map(Number));
+  hurtSome(D, c, x, menOf(D, c, x).filter((y) => xi.has(y.id)), 'ma', `abm:${x}:${d}`, d, d + 1);
+}
+/** The team sheet a club's manager names on a day: its usual one, each man out replaced by the best fit of the men
+ * there (team.js fillSlots: the picker of its usual eleven and of the coach's assistant, fillGaps), then the bench. */
+export function fielded(D, c, x, d) {
+  const t0 = teamOf(D, c, x), out = outMap(c, x, d), no = (id) => id != null && out.has(Number(id));
+  if (!out.size || ![...Object.values(t0.slots), ...t0.bench].some(no)) return t0;
+  const t = structuredClone(t0), bench = t.bench.map((id) => (no(id) ? null : id));
+  for (const [l, id] of Object.entries(t.slots)) if (no(id)) delete t.slots[l];
+  const fitMen = rosterOf(D, c, x).filter((p) => !no(p.id));
+  t.bench = [];
+  fillSlots(D, t, fitMen);
+  const xi = new Set(Object.values(t.slots));
+  t.bench = bench.map((id) => (xi.has(id) ? null : id));
+  fillBench(D, t, fitMen);
+  return t;
+}
+/** How far below its usual eleven's level the eleven a club fields on a day falls (0 with none of the eleven out):
+ * kept by club and the men of its eleven out for the season (a club's sheet that changes, a January signing, starts
+ * again). */
+const SHORT = new WeakMap();
+export function shortfall(D, c, x, d) {
+  const out = outMap(c, x, d);
+  if (!out.size) return 0;
+  const t0 = teamOf(D, c, x);
+  if (!xiIds(D, t0).some((id) => out.has(Number(id)))) return 0;
+  let m = SHORT.get(c);
+  if (!m || m.idx !== c.idx) SHORT.set(c, (m = { idx: c.idx, by: new Map() }));
+  const k = `${x}|${[...out.keys()].sort((a, b) => a - b).join(',')}`, t = c.others?.[x]?.team ?? null;
+  let e = m.by.get(k);
+  if (!e || e.t !== t) m.by.set(k, (e = { t, v: xiNow(D, c, t0) - xiNow(D, c, fielded(D, c, x, d)) }));
+  return e.v;
+}
+/** The division's mean shortfall on a day, kept until a man out that day is added (absAdd). */
+const MEAN = new WeakMap();
+function meanShort(D, c, d) {
+  const e = MEAN.get(c);
+  if (e && e.d === d && e.S === c.season && e.club === c.club) return e.v;
+  const xs = [...trackSet(c)], v = xs.length ? xs.reduce((s, x) => s + shortfall(D, c, x, d), 0) / xs.length : 0;
+  MEAN.set(c, { d, S: c.season, club: c.club, v });
+  return v;
+}
+/** A club's usual sheet (clubTeam), the pack's kept while the game has no summer of its own for it: read only. */
+const PACKT = new WeakMap();
+function teamOf(D, c, x) {
+  const o = c.others?.[x]?.team;
+  if (o) return o;
+  let m = PACKT.get(D);
+  if (!m) PACKT.set(D, (m = new Map()));
+  if (!m.has(x)) m.set(x, clubTeam(D, c, x));
+  return m.get(x);
+}
+/** What the men out move a club's strength by on day d, in units of sd: its eleven's shortfall against the mean of
+ * the division's that day, so the league's scale stays where it was (a club the game does not follow stands at the
+ * mean; the coach's own eleven, already the one he can field, gets the mean back). */
+export function absShift(D, c, x, d, sd) {
+  if (d == null || !ABS.on || !c.season) return 0;
+  othersTo(D, c, d);
+  const m = meanShort(D, c, d);
+  if (x === c.club) return m / sd;
+  return trackSet(c).has(x) ? -(shortfall(D, c, x, d) - m) / sd : 0;
+}
+/** The day a fixture is played. */
+const fday = (S, f) => (f ? S.rounds[f.r]?.day ?? null : null);
+/** season.js's other matches with the men each club has: strength on the match day, then the match's injuries. */
+function absCtx(D, c, at, ctx) {
+  const S = c.season, { score, extra } = ctx;
+  ctx.score = (h, a, f) => {
+    at.d = fday(S, f);
+    const r = score(h, a, f);
+    at.d = null;
+    const d = fday(S, f);
+    if (d != null) { matchRoll(D, c, h, d); matchRoll(D, c, a, d); }
+    return r;
+  };
+  ctx.extra = (h, a, f) => { at.d = fday(S, f); const r = extra(h, a, f); at.d = null; return r; };
+  return ctx;
+}
+/** After his match: his opponent's men injured in it (the eleven it fielded, as in the other matches) and those sent
+ * off, banned for its next match (E: one match, a second yellow's ban). */
+function oppAfter(D, c, nf, sent) {
+  if (!trackSet(c).has(nf.opp)) return;
+  matchRoll(D, c, nf.opp, nf.day);
+  const next = matchDays(c.season, nf.opp).find((y) => y > nf.day);
+  if (next != null) for (const id of new Set(sent.map(Number))) absAdd(D, c, nf.opp, [id, nf.day + 1, next + 1, 'red', ''], nf.day);
+}
+/** The men of one side sent off in an engine match (meta.sent_off), followed through its substitutions. */
+export function sentOff(meta, setup, side) {
+  const sub = meta.kinds.indexOf('substitution'), out = [];
+  for (const [t, i] of meta.sent_off ?? []) {
+    if (Math.floor(i / 11) !== side) continue;
+    let man = setup.players[i % 11];
+    for (const e of meta.events) { if (e[0] > t) break; if (e[1] === sub && e[2] === i && e[6] >= 100 && setup.bench[e[6] - 100]) man = setup.bench[e[6] - 100]; }
+    if (man?.id != null) out.push(Number(man.id));
+  }
+  return out;
+}
+/** A club's men out on a day, the eleven's first, best first: [{id, k, w, until, xi}]. */
+export function missingOf(D, c, x, d) {
+  const out = outMap(c, x, d), xi = new Set(xiIds(D, clubTeam(D, c, x)).map(Number)), here = new Set(menOf(D, c, x).map((y) => y.id));
+  return [...out.values()].filter((r) => here.has(r[0])).map(([id, , until, k, w]) => ({ id, k, w, until, xi: xi.has(id) }))
+    .sort((a, b) => b.xi - a.xi || levelOf(D, c, b.id) - levelOf(D, c, a.id));
+}
+/** Why a man is out, in words, as of day d. */
+const whyOut = (m, d) => (m.k === 'nt' ? `with ${m.w}` : m.k === 'red' ? 'suspended' : `${KINDS[m.k]?.name ?? 'injured'}, out ${backIn(m.until - d)}`);
+/** "Salah (hamstring strain, out 2-3 weeks), Konaté (with France), Jones (suspended)": null when nobody is out. */
+export function missingText(D, c, x, d) {
+  const ms = missingOf(D, c, x, d);
+  if (!ms.length) return null;
+  const nm = namer(D, ms.map((m) => m.id));
+  return ms.map((m) => `${nm(m.id)} (${whyOut(m, d)})`).join(', ');
+}
+/** The news when one of the three best men of his next opponent's usual eleven goes out for that match. */
+function absNews(D, c, x, r, day) {
+  if (!D || c.phase === 'sacked' || !c.club) return;
+  const nf = nextFixture(c);
+  if (!nf || nf.opp !== x || nf.f?.s || !(r[1] <= nf.day && nf.day < r[2])) return;
+  const xi = xiIds(D, clubTeam(D, c, x)).map(Number);
+  if (!xi.sort((a, b) => levelOf(D, c, b) - levelOf(D, c, a)).slice(0, 3).includes(r[0])) return;
+  const p = who(D, r[0]), K = KINDS[r[3]];
+  const text = r[3] === 'nt' ? `${x} will be without ${p.name} against you: he is away with ${r[4]}.`
+    : r[3] === 'red' ? `${p.name} is banned for ${x}'s match with you: he was sent off.`
+    : `${x} lose ${p.name} for your match: ${/^[aeiou]/.test(K.name) ? 'an' : 'a'} ${K.name}, out ${backIn(r[2] - r[1])}.`;
+  event(c, text, 'He is one of the three best men in their usual eleven. Their manager picks the best eleven from the men he has.', day);
+}
 const CAMP = 28;
 /** What the coach's plan would do by kick-off: freshness per man and the eleven's familiarity, without doing it. */
 export function forecast(D, c, key = c.template) {
@@ -1565,6 +1866,8 @@ export function train(D, c) {
   runDays(c, nf, T, per, rest, c.players, D);
   c.day = nf.day;
   c.now = nf.day * 24 + nf.hour;
+  // the other matches of the days before his, so his opponent fields the men its last match left it (v1.1 row 13)
+  SE.settle(c.season, c.club, ctxOf(D, c), nf.day * 24);
   const days = daysOf(g, T), hard = days.filter((s) => s === 'tension' || s === 'duration').length, on = per.map((m, k) => [m * days.filter(drills).length, k]).filter(([m]) => m >= 1);
   event(c, `${T.name} training done${on.length ? `: ${on.map(([m, k]) => `${Math.round(m)} minutes on ${PRINCIPLES[k].name}`).join(', ')}` : ', no time for drills'}.`,
     `${g - 1 <= 0 ? 'No training day between the matches.' : hard ? `${hard} hard day${hard > 1 ? 's' : ''} in ${g} days between matches.` : `Only ${g} days between matches, so no hard day.`}${g >= CAMP ? ' The break ended with a camp and friendlies, so everyone is match sharp again.' : ''}${rest.size ? ` Rested: ${names(D, [...rest])}.` : ''}`);
@@ -1677,8 +1980,9 @@ const ownStrength = (D, c, t = c.team) => (xiNow(D, c, t) - c.season.lv[0]) / c.
 /** After the coach's match: minutes, freshness, sharpness and familiarity for each man, the rest of the round from
  * club strength, the table, and what changed in words. Applying the same match twice does nothing. */
 /** injured: the eleven's injuries rolled before kick-off that happened (injuryPlan); rolled: the men whose time those
- * dice covered. Everyone else who played gets his dice after the match on his minutes. */
-export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts = null, injured = [], rolled = [], team = null }) {
+ * dice covered. Everyone else who played gets his dice after the match on his minutes. sent: his opponent's men sent
+ * off (sentOff), banned for their club's next match. */
+export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts = null, injured = [], rolled = [], team = null, sent = [] }) {
   const nf = nextFixture(c);
   if (!nf || c.phase !== 'matchday' || nf.f.s) return false;
   const S = c.season, ctx = ctxOf(D, c);
@@ -1691,7 +1995,8 @@ export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts =
   // a tie level after its last 90 minutes: extra time from club strength (cup.js, E), then a shootout from the men on
   // the pitch and their keeper against the opponent's eleven (cup.js, fitted to published kicks)
   let lvl = SE.levelAfter(S, nf.f), extra = 0, kicks = null;
-  const cu = nf.f.cc ? S.cc?.find((x) => x.key === nf.f.cc) : null, mine0 = cu ? cu.str[c.club] ?? 0 : ownStrength(D, c, team ?? c.team), them = (cu ? cu.str : S.str)[nf.opp] ?? 0; // team: the sheet simMatch played (its gaps filled)
+  const cu = nf.f.cc ? S.cc?.find((x) => x.key === nf.f.cc) : null, sd0 = cu ? EU.sd : S.lv[1];
+  const mine0 = (cu ? cu.str[c.club] ?? 0 : ownStrength(D, c, team ?? c.team)) + absShift(D, c, c.club, nf.day, sd0), them = ((cu ? cu.str : S.str)[nf.opp] ?? 0) + absShift(D, c, nf.opp, nf.day, sd0); // team: the sheet simMatch played (its gaps filled)
   if (lvl === 'et') {
     const gx = cu ? K.GOALS.europe : K.GOALS.league; // a continental cup's strengths are on the Elo scale
     nf.f.et = nf.home ? K.extraTime((l) => poisson(c, l), mine0, them, gx) : K.extraTime((l) => poisson(c, l), them, mine0, gx);
@@ -1729,6 +2034,7 @@ export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts =
     if (ps && !ps.inj) injure(D, c, x.id, ps, nf.day, x, `${x.off === false ? `hurt in the ${ordinal(x.min)} minute and played on, no changes left,` : `went off in the ${ordinal(x.min)} minute`} ${nf.home ? 'at home to' : 'away at'} ${nf.opp}`, x.causes ?? []);
   }
   postMatchRolls(D, c, nf, minutes, new Set(rolled.map(Number)));
+  oppAfter(D, c, nf, sent);
   c.settle += 0.22 * (planFam(D, c) - c.settle);
   c.now = t;
   c.live = null;
@@ -1852,8 +2158,10 @@ export function simMatch(D, c) {
     if (b >= 0) { used.add(b); minutes[setup.bench[b].id] = 90 - x.min; placeOf[setup.bench[b].id] = x.slot; } else minutes[x.id] = 90;
     x.off = b >= 0;
   }
+  // both elevens as fielded today: his from the men he has, theirs too (absShift, v1.1 row 13)
+  const sd = U || eu ? EU.sd : c.season.lv[1], me1 = me + absShift(D, c, c.club, nf.day, sd), o1 = o + absShift(D, c, nf.opp, nf.day, sd);
   const gm = eu || U ? K.GOALS.europe : K.GOALS.league, edge = U ? U.edge : eu ? EU.edge : 0.1;
-  const score = nf.home ? scoreOf(c, me, o, nf.neutral, edge, gm) : scoreOf(c, o, me, nf.neutral, edge, gm);
+  const score = nf.home ? scoreOf(c, me1, o1, nf.neutral, edge, gm) : scoreOf(c, o1, me1, nf.neutral, edge, gm);
   const goals = quickScorers(D, c, placeOf, minutes, score[nf.home ? 0 : 1], `scorer:${c.club}:${c.idx}:${nf.day}`);
   return applyMatch(D, c, { score, minutes, goals, injured: inj, rolled: xi, team: t });
 }
@@ -3379,6 +3687,9 @@ function endSeason(D, c) {
   // next season's continental places from this table (ccFor reads it), the cups' winners from his league first
   if (CC_CONF[c.league] && S.cc) c.ccNext = { yi: S.yi + 1, league: c.league, order: (S.div === 2 ? S.up?.top ?? [] : tb.map((r) => r.club)), won: S.cc.filter((U) => U.winner && D.club.get(U.winner)?.league === c.league).map((U) => [U.key, U.winner]) };
   else if (CC_CONF[c.league]) c.ccNext = { yi: S.yi + 1, league: c.league, order: S.div === 2 ? S.up?.top ?? [] : tb.map((r) => r.club), won: [] };
+  // the tournaments between the seasons his men are expected at, with the season end's news (v1.1 QA sweep 2)
+  const ahead = !fire && summerAhead(D, c);
+  if (ahead) mvNews.push(ahead);
   c.offers = offersAtEnd(D, c);
   if (c.offers.length) event(c, `${c.offers.length === 1 ? `${c.offers[0].club} want` : `${plural(c.offers.length, 'club')} want`} you as their coach.`, `${c.offers.map((o) => `${o.club} (${D.lgname(o.league).replace(/ \(.*\)$/, '')})`).join(', ')}. Answer on the season's page: take one and you move there for next season; turn them down and you stay.`);
   for (const pr of c.promises) event(c, `Your promise to ${surname(who(D, pr.id).name)} lapses.`, 'The season ended before it fell due, so nobody holds it against him or you.');
@@ -3720,9 +4031,9 @@ function argOld(S) {
   if (S.note) S.note = S.note.replace(OLD, done.has(0) ? 'One table of 30, everyone once, split in two: after the first half the top 16 play a knockout for the Apertura, after the second for the Clausura.'
     : 'The Apertura in two zones of 15, the top eight of each into a knockout; the Clausura one table of all 30, the top 16 into a knockout.');
 }
-/** Saves this version can open: its own, and versions 1 (stage 0), 2 (stage 1), 3 (stage 2), 4 (stage 3a) and 5
- * (stage 3b), which it brings up to date. */
-export const canLoad = (raw) => Boolean(raw && [1, 2, 3, 4, 5, 6, SCHEMA].includes(raw.v) && raw.season);
+/** Saves this version can open: its own, and versions 1 (stage 0), 2 (stage 1), 3 (stage 2), 4 (stage 3a), 5
+ * (stage 3b), 6 (stage 3c) and 7 (v1.1 row 9), which it brings up to date. */
+export const canLoad = (raw) => Boolean(raw && [1, 2, 3, 4, 5, 6, 7, SCHEMA].includes(raw.v) && raw.season);
 /** A saved career, checked: an unknown schema or a club the pack no longer has opens nothing. A version 1 save gets
  * the stage 1 fields: no injuries, no history, the loads of a man in his usual week. A version 2 save gets stage 2:
  * normal confidence, trust .5, no promises, and a board whose aim is set now, with its form from this season's results
@@ -3778,10 +4089,12 @@ export function load(D, raw) {
     // season's end that needs them), the coach in the top flight. The season in play keeps its relegation play-off
     // against the cup pool's stand-in; at its end the second tier's real club takes the stand-in's place and result
     // (worldEnd), and its second tier's season is played then (no S.other)
-    raw.v = SCHEMA;
+    raw.v = 7;
     raw.div ??= 1;
     raw.season.div ??= 1;
   }
+  // v1.1 row 13: nobody at the other clubs out yet; their days are rolled from the day it opens
+  if (raw.v === 7) Object.assign(raw, { v: SCHEMA, abs: raw.abs ?? { d: null, x: {} } });
   argOld(raw.season);
   register(D, raw);
   // a man the pack no longer has leaves the squad and the team sheet

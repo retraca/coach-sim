@@ -389,21 +389,26 @@ function ensureOpponent() {
   // a mark was set against the old opponent's line-up
   for (const [l, v] of Object.entries(S.team.instr)) if (v.startsWith('mark:')) delete S.team.instr[l];
 }
-/** A career's opponent is the fixture's club, its usual eleven, with the AI coach; the coach can only scout it. */
+/** A career's opponent is the fixture's club, the eleven its manager fields from the men he has (its usual one with
+ * those injured, away or banned replaced), with the AI coach; the coach can only scout it. */
 function careerOpponent() {
-  const nf = C.nextFixture(S.career);
+  const c = S.career, nf = C.nextFixture(c);
   if (!nf) return;
   S.oppMode = 'club';
   S.venue = nf.neutral ? 'neutral' : nf.home ? 'home' : 'away';
-  if (S.opp?.club === nf.opp) return;
+  const key = `${nf.i}:${C.missingOf(D, c, nf.opp, nf.day).map((m) => m.id).join(',')}`, same = S.opp?.club === nf.opp;
+  if (same && S.oppKey === key) return;
   S.oppClub = nf.opp;
-  // their squad as their summers have left it (the pack's before the first)
-  S.opp = structuredClone(C.clubTeam(D, S.career, nf.opp));
+  S.oppKey = key;
+  // their squad as their summers have left it (the pack's before the first), the men out that day left out
+  S.opp = structuredClone(C.fielded(D, c, nf.opp, nf.day));
   S.opp.club = nf.opp;
   S.opp.est = Boolean(D.club.get(nf.opp)?.est);
   A.setPlan(D, S.opp, 'Own game');
-  for (const [l, v] of Object.entries(S.team.instr)) if (v.startsWith('mark:')) delete S.team.instr[l];
+  if (!same) for (const [l, v] of Object.entries(S.team.instr)) if (v.startsWith('mark:')) delete S.team.instr[l];
 }
+/** "Out for Arsenal: Saka (hamstring strain, out 2-3 weeks), Saliba (with France)": null when they have everyone. */
+const missingLine = (c, nf) => { const t = C.missingText(D, c, nf.opp, nf.day); return t && h('p.hint.missing', {}, h('b', {}, `Out for ${nf.opp}: `), t, '.'); };
 const theirBoard = (o) => h('section.side', {}, h('div.bar', {}, h('h2', {}, o.name), h('span.level', {}, o.formation)), h('div.boardrow', {}, board(o, { side: 'away' }),
   h('div.bench', {}, h('h3', {}, 'Bench'), h('div.benchrow', {}, o.bench.map((id) => D.byId.get(id)).filter(Boolean).map((p) => h('div.man', {}, h('b', {}, last(p.name)), h('small', {}, `${Object.keys(p.pos)[0]} ${lvText(p)}`)))))));
 function viewScout() {
@@ -415,9 +420,10 @@ function viewScout() {
   main.replaceChildren(h('div.two.even', {},
     h('section.side', {},
       h('h2', {}, vsText(nf, o.name)),
-      h('p.hint', {}, `${C.dateText(nf.day, nf.hour)}, ${nf.what.replace(/^Round/, 'round')}. ${o.est ? (D.club.get(o.name)?.europe ? 'A club from outside the game\'s leagues: the names, numbers and positions are real (their squad list), the level is our estimate from their Club Elo rating. ' : 'A lower-division side: the names, numbers and positions are real (their squad list), the level is our estimate from their division. ') : ''}Their usual shape and eleven, with an AI coach in charge: it scouts your team and picks its plan before kick-off.`),
+      h('p.hint', {}, `${C.dateText(nf.day, nf.hour)}, ${nf.what.replace(/^Round/, 'round')}. ${o.est ? (D.club.get(o.name)?.europe ? 'A club from outside the game\'s leagues: the names, numbers and positions are real (their squad list), the level is our estimate from their Club Elo rating. ' : 'A lower-division side: the names, numbers and positions are real (their squad list), the level is our estimate from their division. ') : ''}Their usual shape and the best eleven they have that day, with an AI coach in charge: it scouts your team and picks its plan before kick-off.`),
       h('p.versus', {}, h('b', {}, S.team.name), ` ${lv(xiLv(S.team))} against `, h('b', {}, o.name), ` ${lv(xiLv(o))}: ${paper(xiLv(S.team), xiLv(o))}.`),
       tb[0]?.p > 0 && me && them && h('p.hint', {}, `${U ? `In the ${U.name}'s league phase` : 'In the table'}: you ${were ? 'were' : 'are'} ${me}, they ${were ? 'were' : 'are'} ${them}.`),
+      missingLine(c, nf),
       h('p.hint', {}, 'Their men played the round before and had a normal week of training since.'),
       h('div.bar.wrap', {}, h('button', { onclick: () => go('club') }, 'Back to the club'), h('button.go', { onclick: () => go('tactics') }, 'Set instructions'))),
     theirBoard(o)));
@@ -570,11 +576,13 @@ function whiteboard(onphase) {
     const w = words(ph, { plan: t.plan, instr: t.instr, board: t.board, nameOf, theirName: (v) => names[v]?.[1] ?? 'their man' });
     const here = Object.keys(t.board).filter((l) => t.board[l][ph.id]);
     cap.replaceChildren(
-      ph.move !== undefined ? h('p.hint', {}, S.manSel && TOUCH() ? `Now drag ${nameOf(S.manSel)} to where you want him; tap him again to let go.` : w.moved.length ? '' : TOUCH() ? 'Tap a man, then drag him to where you want him. Drag the ball sideways to see them slide.' : 'Drag a man to where you want him. Drag the ball sideways to see them slide.') : h('p.hint', {}, 'Where they stand here follows from what you ask.'),
       lim,
+      ph.move !== undefined ? h('p.hint', {}, S.manSel && TOUCH() ? `Now drag ${nameOf(S.manSel)} to where you want him; tap him again to let go.` : w.moved.length ? '' : TOUCH() ? 'Tap a man, then drag him to where you want him. Drag the ball sideways to see them slide.' : 'Drag a man to where you want him. Drag the ball sideways to see them slide.') : h('p.hint', {}, 'Where they stand here follows from what you ask.'),
       ...here.map((l) => h('p.moved', {}, h('b', {}, nameOf(l)), ` ${moveText(t.board[l][ph.id])}`, h('button', { 'aria-label': `Put ${nameOf(l)} back`, onclick: () => { delete t.board[l][ph.id]; if (!Object.keys(t.board[l]).length) delete t.board[l]; if (S.manSel === l) S.manSel = null; keep(); paint(); } }, 'Put back'))),
       ...(here.length < 2 ? [] : [h('button', { onclick: () => { for (const l of here) { delete t.board[l][ph.id]; if (!Object.keys(t.board[l]).length) delete t.board[l]; } S.manSel = null; keep(); paint(); } }, 'Put all back')]),
       rings ? h('p.hint.stood', {}, h('i', { 'aria-hidden': 'true' }), `Grey rings: where each man stood on average in the last match (v ${st.opp}) with the ball in this part of the pitch.`) : '');
+    // after a drop or a tap on a phone, the caption's rows (his move, Put back) come out from under the Kick off bar
+    if (focus && boardPhone()) cap.lastElementChild?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
   }
   return { tabs, node: h('div.wbwrap', {}, svg, h('div.key', { 'aria-hidden': 'true' }, h('span.k1', {}, 'run'), h('span.k2', {}, 'pass'), h('span.k3', {}, 'carry'), h('span.k4', {}, 'moved from here'), h('span.k5', {}, 'theirs')), cap), paint };
 }
@@ -594,7 +602,8 @@ function viewTactics() {
     select([...Object.keys(T.PLANS).map((n) => [n, `play ${n.toLowerCase()}`]), { group: 'Change shape to', items: T.FORMATIONS.filter((f) => f !== t.formation).map((f) => [`shape:${f}`, f]) }], c.do, (v) => { c.do = v; keep(); }, { 'aria-label': 'Then' }),
     h('button', { 'aria-label': 'Remove this card', onclick: () => { t.cards.splice(n, 1); keep(); viewTactics(); } }, 'Remove'));
   const wb = whiteboard(() => viewTactics()), at = PHASES.indexOf(ph);
-  const step = (k) => { S.phase = PHASES[k].id; S.manSel = null; viewTactics(); if (matchMedia('(max-width: 860px)').matches) document.querySelector('.phases')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
+  // a phone shows the next phase from its tabs; on its side, from the board's top (the board fills the height)
+  const step = (k) => { S.phase = PHASES[k].id; S.manSel = null; viewTactics(); if (lying()) document.querySelector('.wbwrap')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); else if (phone()) document.querySelector('.phases')?.scrollIntoView({ block: 'start', behavior: 'smooth' }); };
   const asked = ASKS.filter((a) => t.plan[a.k]);
   const y = scrollY;
   main.replaceChildren(
@@ -631,14 +640,18 @@ function viewTactics() {
     // the whole board, keeper included, and its key above the Kick off bar: its height from where it starts on this
     // screen (5 Dec QA; v1 QA: at 1280x800 the bar covered the key)
     const n = wb.node;
-    if (!n.isConnected || matchMedia('(max-width: 860px)').matches) return;
+    if (!n.isConnected || boardPhone()) return;
     const top = n.getBoundingClientRect().top + scrollY, bar = document.querySelector('.kickbar')?.offsetHeight ?? 60;
-    const key = n.querySelector('.key'), under = key ? key.offsetHeight + parseFloat(getComputedStyle(key).marginTop) : 0;
-    n.style.setProperty('--wbh', `${Math.max(300, innerHeight - top - bar - 16 - under)}px`);
+    // and three lines of the board's line under its key, in view while a man is dragged (6 Dec QA at 1280x800: the line
+    // sat under the bar)
+    const key = n.querySelector('.key'), under = key ? key.offsetHeight + parseFloat(getComputedStyle(key).marginTop) : 0, said = 3 * 22;
+    n.style.setProperty('--wbh', `${Math.max(300, innerHeight - top - bar - 16 - under - said)}px`);
   };
   fitBoard();
 }
 let fitBoard = () => {};
+/** The whiteboard's phone layout (one column): a narrow screen, or a phone on its side whatever its width. */
+const boardPhone = () => phone() || lying();
 addEventListener('resize', () => fitBoard());
 
 // ---------- kick-off ----------
@@ -714,7 +727,7 @@ async function kickOff(opts = {}) {
 // Its 20 trial matches took 6-8 s at kick-off (5 Dec QA). A second after the last change on the way to a match it plays
 // them in the background on all but one worker; Kick off uses them when nothing that moves them has changed since.
 /** All the trial matches depend on; a career's conditions are set on both sides first, as at kick-off. */
-const aiKey = () => JSON.stringify([T.toSetup(D, S.team), T.toSetup(D, S.opp, { ai: true }), S.venue, S.oppLevel]);
+const aiKey = (team = S.team) => JSON.stringify([T.toSetup(D, team), T.toSetup(D, S.opp, { ai: true }), S.venue, S.oppLevel]);
 function warmSoon() {
   clearTimeout(warmT);
   warmT = setTimeout(warmNow, 1200);
@@ -722,17 +735,22 @@ function warmSoon() {
 function warmNow() {
   if (workers < 2 || S.step === 'match' || !S.team || !T.isFull(D, S.team) || (S.oppMode === 'ai' && S.oppLevel === 'easier')) return;
   const c = careerOn() ? S.career : null, nf = c && C.nextFixture(c);
-  if (c && (!nf || c.phase !== 'matchday' || c.live?.fid === nf.i || C.unfit(D, c).length)) return;
+  if (c && (!nf || c.phase !== 'matchday' || c.live?.fid === nf.i)) return;
   if (c) careerOpponent(); // what kick-off does first; a friendly's opponent is left as the coach sees it
   if (!S.opp) return;
-  if (c) { S.team.cond = C.condMap(D, c); S.team.chem = c.chem ?? {}; S.opp.cond = C.oppCond(D, c, S.opp); }
+  // men in the squad who cannot play: the trials on the team the cannot-play dialog's 'Fill the gaps with fit men'
+  // makes, so a coach who takes it kicks off at once (6 Dec, 390x844: 9-10 s after the dialog whatever the pause, 2-3 s
+  // without it after 8 s)
+  const t = c && C.unfit(D, c).length ? structuredClone(S.team) : S.team;
+  if (t !== S.team) C.fillGaps(D, c, t);
+  if (c) { t.cond = C.condMap(D, c); t.chem = c.chem ?? {}; S.opp.cond = C.oppCond(D, c, S.opp); }
   try {
-    const key = aiKey();
+    const key = aiKey(t);
     if (warm?.key === key) return;
     clearQueue();
     background(true);
     const p = { key, k: 0, n: 0, see: null };
-    p.run = A.prepare(D, S.opp, S.team, S.venue, play, { budget: 60000, seed: (Math.random() * 100000) | 0, onStep: (k, n) => { p.k = k; p.n = n; p.see?.(k, n); } })
+    p.run = A.prepare(D, S.opp, t, S.venue, play, { budget: 60000, seed: (Math.random() * 100000) | 0, onStep: (k, n) => { p.k = k; p.n = n; p.see?.(k, n); } })
       .catch(() => null)
       .finally(() => { if (warm === p) background(false); });
     warm = p;
@@ -1233,7 +1251,7 @@ function settle() {
   S.counted = true;
   const top = c.inbox[0], { minutes, goals, acts } = C.minutesFrom(m.meta, m.base[0], m.mine);
   const sc = m.scoreAt(Infinity);
-  C.applyMatch(D, c, { score: nf.neutral && !nf.home ? [sc[1], sc[0]] : sc, minutes, goals, acts, injured: m.extraOut?.happened ?? [], rolled: c.live.rolled ?? [] });
+  C.applyMatch(D, c, { score: nf.neutral && !nf.home ? [sc[1], sc[0]] : sc, minutes, goals, acts, injured: m.extraOut?.happened ?? [], rolled: c.live.rolled ?? [], sent: C.sentOff(m.meta, m.base[1], 1 - m.mine) });
   S.after = [];
   for (const e of c.inbox) { if (e === top) break; S.after.push(e); }
   saveCareer();
@@ -1243,9 +1261,9 @@ function settle() {
 /** Under a career result: what the match changed, in words, oldest first. */
 const careerAfter = () => h('div.after', {}, (S.after ?? []).slice().reverse().map((e) => h('p', {}, h('b', {}, e.text), e.why && ` ${e.why}`)));
 const fixtureLine = (c, nf) => {
-  const tb = C.table(c), at = (club) => C.ordinal(tb.findIndex((r) => r.club === club) + 1);
+  const tb = C.table(c), at = (club) => C.ordinal(tb.findIndex((r) => r.club === club) + 1), them = C.xiNow(D, c, C.fielded(D, c, nf.opp, nf.day));
   return [h('p.fixture', {}, h('b', {}, vsText(nf)), h('span', {}, `${C.dateText(nf.day, nf.hour)}, ${daysTo(nf.day - c.day)}`)),
-    h('p.hint', {}, `${nf.what}. ${tb[0].p > 0 && !nf.cup && !nf.eu && !nf.cc && tb.some((r) => r.club === nf.opp) ? `You are ${at(c.club)}, they are ${at(nf.opp)}. ` : ''}Level of your eleven ${lv(xiLv(c.team))}, theirs ${lv(C.xiNow(D, c, C.clubTeam(D, c, nf.opp)))}: ${paper(xiLv(c.team), C.xiNow(D, c, C.clubTeam(D, c, nf.opp)))}.`)];
+    h('p.hint', {}, `${nf.what}. ${tb[0].p > 0 && !nf.cup && !nf.eu && !nf.cc && tb.some((r) => r.club === nf.opp) ? `You are ${at(c.club)}, they are ${at(nf.opp)}. ` : ''}Level of your eleven ${lv(xiLv(c.team))}, theirs ${lv(them)}: ${paper(xiLv(c.team), them)}.`), missingLine(c, nf)].filter(Boolean);
 };
 const prepButtons = () => [h('button', { onclick: () => go('opponent') }, 'Scout them'), h('button', { onclick: () => go('team') }, 'Pick your team'), h('button', { onclick: () => go('tactics') }, 'Set instructions')];
 /** What the chosen week type does against a Balanced week, in the model's own numbers (5 Dec QA: "the five week
@@ -1316,6 +1334,8 @@ function matchDay(c, nf) {
     unfitNotice(c, c.players),
     h('div.bar.wrap', {}, prepButtons(), kickButton()));
 }
+/** A run's words after its first clause ("Won the X, aim met (...)." -> "Aim met (...)."), or nothing. */
+const after = (t, re) => { const x = t.replace(re, ''); return x ? cap(x) : ''; };
 function seasonCard(c) {
   const s = c.seasons.at(-1), g = C.grade(s.settle);
   return h('section.side.week.season', {},
@@ -1323,7 +1343,10 @@ function seasonCard(c) {
     h('p.big', {}, `${C.ordinal(s.pos)} of ${s.of}, ${plural(s.pts, 'point')}`),
     (s.titles?.length ? s.titles : [[null, s.champion]]).map(([n, w]) => h('p', {}, w === c.club ? h('b', {}, n ? `${n} champions!` : 'Champions!') : `${n ? `${n} champions` : 'Champions'}: ${w}.`)),
     s.cupText && h('p', {}, s.cupWon ? h('b', {}, `${s.cupName} winners! `) : `${s.cupName}: `, s.cupWon ? s.cupText.replace(/^Won the [^,.]*[,.] ?/, '').replace(/^./, (x) => x.toUpperCase()) : low(s.cupText)),
-    s.eu && h('p', {}, s.eu.won ? h('b', {}, `${s.eu.name} winners!`) : `${s.eu.name}: ${low(s.eu.text)}`),
+    // Europe and the other continental cups as the domestic cup: the winners in bold, then the aim's line (v1.1 QA sweep
+    // 2: the European winners' card had none, and the other cups had no line at all)
+    s.eu && h('p', {}, s.eu.won ? [h('b', {}, `${s.eu.name} winners! `), after(s.eu.text, /^Won the [^,.]*[,.] ?/)] : `${s.eu.name}: ${low(s.eu.text)}`),
+    (s.cc ?? []).map((x) => h('p', {}, x.won ? [h('b', {}, `${x.name} winners! `), after(x.text, /^[^:]*: won the [^,.]*[,.] ?/)] : x.text)),
     // a mid-season arrival: his own league matches, then the club's season, and the men's numbers are his matches' only
     s.own ? [h('p', {}, `Your ${plural(s.own.n, 'league match', 'league matches')}: won ${s.own.w}, drew ${s.own.d}, lost ${s.own.l}. Goals ${s.own.gf}-${s.own.ga}.`),
       h('p', {}, `The club's season, ${plural(s.p, 'match', 'matches')}: won ${s.w}, drew ${s.d}, lost ${s.l}. Goals ${s.gf}-${s.ga}.`)]
@@ -1619,7 +1642,10 @@ function euView(c, res) {
     h('tbody', {}, rows.map((x, k) => h(`tr${x.club === me ? '.me' : ''}`, {}, h('td.n', {}, String(from + k + 1)), h('td.cl', {}, x.club), h('td.n', {}, String(x.p)), h('td.gd', {}, gd(x.gf - x.ga)), h('td.pts', {}, String(x.pts))))));
   const rounds = U.ties.map((ids, k) => [k, ids.map((i) => S0.ties[i])]).filter(([, ts]) => ts.some((T) => T.fx.some((x) => S0.fixtures[x].s)));
   const mine = (T) => Number(T.hi === me || T.lo === me);
-  const where = U.winner ? `: won by ${U.winner}` : rounds.length ? `, ${C.EU_ROUNDS[rounds.at(-1)[0]]}` : md ? `, league phase after ${md} of ${U.lp.length} matchdays` : ', not started';
+  // once the league phase is over, where it left his club (v1.1 QA sweep 2: 'after 8 of 8 matchdays' until the
+  // knockouts' first night)
+  const r = tb.findIndex((x) => x.club === c.club) + 1, over = md === U.lp.length && r > 0 ? `, league phase over: ${C.ordinal(r)}, ${r <= 8 ? 'into the round of 16' : r <= 24 ? 'into the knockout play-offs' : 'out'}` : null;
+  const where = U.winner ? `: won by ${U.winner}` : rounds.length ? `, ${C.EU_ROUNDS[rounds.at(-1)[0]]}` : over ?? (md ? `, league phase after ${md} of ${U.lp.length} matchdays` : ', not started');
   return h('details.round', {}, h('summary', {}, `${U.name}${where}`),
     h('p.hint', {}, `${U.clubs.length} clubs in one table, ${U.lp.length} matches each against different clubs. The top 8 go straight to the round of 16; 9th to 24th play off for the other 8 places; then two legs a round, and the final is one match${U.venue ? ` in ${U.venue}` : ''}.`),
     md > 0 && [[0, 8, 'Into the round of 16'], [8, 24, 'Into the knockout play-offs'], [24, tb.length, 'Out']].map(([a, b, name]) => [h('h3.group', {}, name), one(tb.slice(a, b), a)]),
