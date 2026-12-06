@@ -1245,7 +1245,7 @@ const careerAfter = () => h('div.after', {}, (S.after ?? []).slice().reverse().m
 const fixtureLine = (c, nf) => {
   const tb = C.table(c), at = (club) => C.ordinal(tb.findIndex((r) => r.club === club) + 1);
   return [h('p.fixture', {}, h('b', {}, vsText(nf)), h('span', {}, `${C.dateText(nf.day, nf.hour)}, ${daysTo(nf.day - c.day)}`)),
-    h('p.hint', {}, `${nf.what}. ${tb[0].p > 0 && !nf.cup && !nf.eu && tb.some((r) => r.club === nf.opp) ? `You are ${at(c.club)}, they are ${at(nf.opp)}. ` : ''}Level of your eleven ${lv(xiLv(c.team))}, theirs ${lv(C.xiNow(D, c, C.clubTeam(D, c, nf.opp)))}: ${paper(xiLv(c.team), C.xiNow(D, c, C.clubTeam(D, c, nf.opp)))}.`)];
+    h('p.hint', {}, `${nf.what}. ${tb[0].p > 0 && !nf.cup && !nf.eu && !nf.cc && tb.some((r) => r.club === nf.opp) ? `You are ${at(c.club)}, they are ${at(nf.opp)}. ` : ''}Level of your eleven ${lv(xiLv(c.team))}, theirs ${lv(C.xiNow(D, c, C.clubTeam(D, c, nf.opp)))}: ${paper(xiLv(c.team), C.xiNow(D, c, C.clubTeam(D, c, nf.opp)))}.`)];
 };
 const prepButtons = () => [h('button', { onclick: () => go('opponent') }, 'Scout them'), h('button', { onclick: () => go('team') }, 'Pick your team'), h('button', { onclick: () => go('tactics') }, 'Set instructions')];
 /** What the chosen week type does against a Balanced week, in the model's own numbers (5 Dec QA: "the five week
@@ -1552,7 +1552,7 @@ function inboxList(c) {
     c.inbox.length > 8 && h('button', { onclick: () => { S.inboxAll = !S.inboxAll; render(); } }, S.inboxAll ? 'Show fewer' : `Show all ${c.inbox.length}`));
 }
 function tableView(c) {
-  const S0 = c.season, me = c.phase === 'sacked' ? null : c.club, played = S0.fixtures.filter((f) => f.s && f.cup == null && !f.eu);
+  const S0 = c.season, me = c.phase === 'sacked' ? null : c.club, played = S0.fixtures.filter((f) => f.s && f.cup == null && !f.eu && !f.cc);
   const r = Math.max(-1, ...played.map((f) => f.r)), last = played.filter((f) => f.r === r), TB = C.tables(c), base = C.table(c);
   const gd = (x) => `${x > 0 ? '+' : ''}${x}`, rank = new Map(base.map((x, k) => [x.club, k + 1]));
   // the places that go up, play off or go down (v1.1 row 9), marked on the table as it stands
@@ -1566,7 +1566,7 @@ function tableView(c) {
   const split = TB.length > 1 && base.length === TB.reduce((n, t) => n + t.rows.length, 0);
   // out of work, this is the season he left: it plays on to its end, then stays (v1 QA: after 156 weeks out the page
   // still read "2027/28" as if it were now)
-  const left = c.phase === 'sacked', over = left && S0.fixtures.every((f) => f.s || f.cup != null || f.eu);
+  const left = c.phase === 'sacked', over = left && S0.fixtures.every((f) => f.s || f.cup != null || f.eu || f.cc);
   return h('section.side.league', {},
     h('h3.first', {}, `${C.divName(D, c)}, ${S0.label}${over ? ', final table' : ''}`),
     left && h('p.hint', {}, over ? 'The season you left, played to its end.' : 'The season you left. It plays on without you.'),
@@ -1574,7 +1574,7 @@ function tableView(c) {
     TB.map((t) => [t.name && h('h3.group', {}, t.name), one(t.rows, split)]),
     key,
     r >= 0 && h('details.round', {}, h('summary', {}, `Latest results, ${C.dateText(S0.rounds[r].day).replace(/^\w+ /, '')}`), last.map(res)),
-    upView(c, res), otherView(c), cupView(c, res), euView(c, res));
+    upView(c, res), otherView(c), cupView(c, res), euView(c, res), ccView(c, res));
 }
 /** A second tier's promotion play-offs as played (v1.1 row 9), the coach's tie first. */
 function upView(c, res) {
@@ -1625,6 +1625,26 @@ function euView(c, res) {
     md > 0 && [[0, 8, 'Into the round of 16'], [8, 24, 'Into the knockout play-offs'], [24, tb.length, 'Out']].map(([a, b, name]) => [h('h3.group', {}, name), one(tb.slice(a, b), a)]),
     rounds.slice().reverse().map(([k, ts]) => [h('h3.group', {}, cap(C.EU_ROUNDS[k])), ts.slice().sort((a, b) => mine(b) - mine(a)).map((T) => T.fx.map((x) => S0.fixtures[x]).filter((f) => f.s).map(res))]));
 }
+/** The continental cups outside Europe his club is in (v1.1 row 12): each stage made, its tables (groups, the ACL's
+ * West and East, the Leagues Cup's two leagues) and its knockout rounds as played, his tie first; his run in words. */
+function ccView(c, res) {
+  const me = c.phase === 'sacked' ? null : c.club, gd = (x) => `${x > 0 ? '+' : ''}${x}`;
+  return C.ccView(c).map((V) => {
+    const played = V.stages.filter((s) => s.tables?.some((t) => t.rows.some((r) => r.p)) || s.ties.some((T) => T.legs.some((f) => f.s)));
+    const last = played.at(-1);
+    const one = (rows) => h('table.tb', {},
+      h('thead', {}, h('tr', {}, h('th.n', {}, ''), h('th.cl', {}, 'Club'), h('th.n', {}, 'P'), h('th.gd', {}, 'GD'), h('th.pts', {}, 'Pts'))),
+      h('tbody', {}, rows.map((x, k) => h(`tr${x.club === me ? '.me' : ''}`, {}, h('td.n', {}, String(k + 1)), h('td.cl', {}, x.club), h('td.n', {}, String(x.p)), h('td.gd', {}, gd(x.gf - x.ga)), h('td.pts', {}, String(x.pts))))));
+    const mine = (T) => Number(T.hi === me || T.lo === me);
+    return h('details.round', {}, h('summary', {}, `${V.name}${V.winner ? `: won by ${V.winner}` : last ? `, ${last.name.toLowerCase()}` : ', not started'}`),
+      V.words && h('p.hint', {}, V.words),
+      played.slice().reverse().map((s) => [
+        s.tables ? s.tables.filter((t) => s.key !== 'groups' || t.rows.some((r) => r.club === me) || s.tables.length <= 2).map((t) => [h('h3.group', {}, `${s.name}: ${t.name}`), one(t.rows)]) : null,
+        s.tables && s.key === 'groups' && s.tables.length > 2 ? h('p.hint', {}, `Your group shown; ${s.tables.length - 1} others play on the same nights.`) : null,
+        s.ties.length ? [h('h3.group', {}, s.name), s.ties.slice().sort((a, b) => mine(b) - mine(a)).map((T) => T.legs.filter((f) => f.s).map(res))] : null,
+      ]));
+  });
+}
 function viewClub() {
   const c = S.career, nf = C.nextFixture(c), { tb, pos, me } = standing(c), g = C.grade(c.settle), y = scrollY;
   const head = h('section.side.clubhead', {},
@@ -1667,7 +1687,7 @@ function viewSaves() {
     h('h3', {}, 'A new career'),
     h('label.field', {}, 'League', select(D.leagues.map((x) => [x, D.lgname(x)]), N.league, (v) => { N.league = v; N.club = ''; N.arm = false; render(); })),
     h('label.field', {}, 'Club', select(clubs.map((x) => [x.name, x.name]), N.club, (v) => { N.club = v; N.arm = false; render(); })),
-    h('p.hint', {}, `${N.club}: an eleven of ${lv(lvl)}, ${C.strongest(rank, clubs.length)}; a squad of ${C.squadOf(D, peek).length}. ${peek.season.label}: ${plural(peek.season.fixtures.filter((x) => x.cup == null && x.tie == null && !x.eu && (x.h === N.club || x.a === N.club)).length, 'league match', 'league matches')} from ${C.dateText(peek.season.rounds[0].day)}.${peek.season.note ? ` ${peek.season.note}` : ''}`),
+    h('p.hint', {}, `${N.club}: an eleven of ${lv(lvl)}, ${C.strongest(rank, clubs.length)}; a squad of ${C.squadOf(D, peek).length}. ${peek.season.label}: ${plural(peek.season.fixtures.filter((x) => x.cup == null && x.tie == null && !x.eu && !x.cc && (x.h === N.club || x.a === N.club)).length, 'league match', 'league matches')} from ${C.dateText(peek.season.rounds[0].day)}.${peek.season.note ? ` ${peek.season.note}` : ''}`),
     h('label.field', {}, 'Save in', select(C.SLOTS.map((k) => { const r = readSlot(k); return [String(k), r ? `Slot ${k}: ${r.club ?? 'old save'} (replaces it)` : `Slot ${k}: empty`]; }), String(N.slot), (v) => { N.slot = Number(v); N.arm = false; render(); })),
     h('div.bar.wrap', {},
       S.career && h('button', { onclick: () => { S.picker = false; go('club'); } }, 'Back'),

@@ -228,7 +228,7 @@ export function standings(season, t = null) {
   return all.map((r) => ({ ...r, g: at.get(r.club)?.[0], gi: at.get(r.club)?.[1] ?? 0 })).sort((a, b) => a.gi - b.gi);
 }
 /** The season's aggregate table (every table's league matches together): Liga MX's and Argentina's year table. */
-export const aggregate = (season) => tableFrom(season.clubs, season.fixtures);
+export const aggregate = (season) => tableFrom(season.clubs, season.fixtures.filter((f) => !f.cc));
 /** A group's own table (zones, conferences, divisions), for the knockout's seeds and the page. */
 export const groupTable = (season, T, clubs) => tableFrom(clubs, season.fixtures.filter((f) => (f.t ?? 0) === T));
 
@@ -268,11 +268,17 @@ export const nextPairs = (winners, seedOf) => { const out = []; for (let i = 0; 
 /** Who goes through a tie once its legs are in: aggregate (first club named the higher seed, at home in the second
  * leg or the one match), then extra time and penalties if the round has them, else the higher seed (P, Liga MX).
  * legs: the played legs as [goals of hi, goals of lo] each, with et and pen when the last went that far; pens: a level
- * tie goes to penalties (straight away when the round has no extra time). */
-export function tieWinner(hi, lo, legs, { et = false, pens = false } = {}) {
+ * tie goes to penalties (straight away when the round has no extra time); away: a two-legged tie level on aggregate
+ * goes to the club with more goals away, extra time's counted for the club away in the second leg (P: the CONCACAF
+ * Champions Cup keeps the rule). */
+export function tieWinner(hi, lo, legs, { et = false, pens = false, away = false } = {}) {
   const g = legs.reduce((s, l) => [s[0] + l.s[0], s[1] + l.s[1]], [0, 0]), last = legs.at(-1);
   if (last.et) { g[0] += last.et[0]; g[1] += last.et[1]; }
   if (g[0] !== g[1]) return { w: g[0] > g[1] ? hi : lo, agg: g, how: legs.length > 1 ? 'on aggregate' : last.et ? 'after extra time' : '' };
+  if (away && legs.length === 2) {
+    const x = legs[0].s[0], y = legs[1].s[1] + (last.et ? last.et[1] : 0);
+    if (x !== y) return { w: x > y ? hi : lo, agg: g, how: 'on away goals' };
+  }
   if (last.pen) return { w: last.pen[0] > last.pen[1] ? hi : lo, agg: g, how: 'on penalties' };
   if (!et && !pens) return { w: hi, agg: g, how: 'as the higher seed' };
   return null; // level: extra time (when the round has it) and penalties still to play
