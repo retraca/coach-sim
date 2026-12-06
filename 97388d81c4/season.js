@@ -4,23 +4,52 @@
 // a context the career passes (scores, extra time and shootouts from club strength), so careercheck.mjs plays it
 // headless. Formats: formats.js; cups: the pack's `cups` (tools/players/cup_squads.py). (P) published, (E) estimate.
 import * as F from './formats.js';
+import * as E from './europe.js';
 
 const DAY_MS = 864e5;
 export const dayOf = (y, m, d) => Math.round(Date.UTC(y, m - 1, d) / DAY_MS);
 export const parts = (day) => { const t = new Date(day * DAY_MS); return { y: t.getUTCFullYear(), m: t.getUTCMonth() + 1, d: t.getUTCDate(), w: t.getUTCDay() }; };
-/** International windows (month-day, E from the 2026/27 pattern): no league round on these Saturdays. */
-export const WINDOWS = [[901, 908], [1006, 1013], [1110, 1117], [321, 328], [601, 612]];
+/** FIFA's international windows, from the Monday players leave to the last match day (P: the men's international
+ * match calendar 2023-2030, April 2026 version, research/11-international-breaks.md). From 2026 September and October
+ * are one window of 16 days and up to four matches. Years past the published dates keep their pattern (E): the third
+ * Monday of September for 16 days; the second Monday of November, the Monday nearest 21 March and the first Monday of
+ * June for 9. No league round on their weekends. */
+const WINDOW_DATES = [['2026-09-21', 16], ['2026-11-09', 9], ['2027-03-22', 9], ['2027-06-07', 9], ['2027-09-20', 16],
+  ['2027-11-08', 9], ['2028-03-20', 9], ['2028-05-29', 9], ['2028-09-18', 16], ['2028-11-13', 9]];
+const byYear = new Map();
+/** The windows of calendar year y: [first day, last day] as day numbers. */
+export function windowsOf(y) {
+  if (!byYear.has(y)) {
+    const mon = (m, d) => { const x = dayOf(y, m, d); return x + ((8 - parts(x).w) % 7); }; // the first Monday from m-d
+    const mar = dayOf(y, 3, 21), near = mar + ((((1 - parts(mar).w + 7) % 7) + 3) % 7) - 3;
+    const out = [[near, 9], [mon(6, 1), 9], [mon(9, 1) + 14, 16], [mon(11, 1) + 7, 9]].map(([a, n]) => [a, a + n - 1]);
+    for (const [at, n] of WINDOW_DATES) {
+      const [yy, mm, dd] = at.split('-').map(Number), a = dayOf(yy, mm, dd);
+      if (yy !== y) continue;
+      const i = out.findIndex(([x]) => Math.abs(x - a) < 40);
+      out[i >= 0 ? i : out.length] = [a, a + n - 1];
+    }
+    byYear.set(y, out);
+  }
+  return byYear.get(y);
+}
+/** Whether a day falls in an international window. partial: a league that plays the first weekend of the 16-day window
+ * and stops for the second (Liga MX and Argentina in 2026, P; research 4.3 and 4.4). */
+export const inWindow = (day, partial = false) =>
+  windowsOf(parts(day).y).some(([a, b]) => day >= a && day <= b && !(partial && b - a >= 15 && day < a + 7));
 export const inRanges = (day, list) => { const p = parts(day), md = p.m * 100 + p.d; return list.some(([a, b]) => (a <= b ? md >= a && md <= b : md >= a || md <= b)); };
 const TABLE = new Set(['rr', 'split', 'groups', 'div']);
 
 // ---------- the calendar ----------
 /** Saturdays at 15:00 from the start, skipping international windows and winter breaks, with a few midweek rounds
- * (20:00) as the Premier League has (5 of 38), so some weeks give 3 days to recover instead of 7. avoid(day): a day
+ * (20:00) as the Premier League has (5 of 38), so some weeks give 3 days to recover instead of 7. windows: true, false
+ * (plays through them) or 'partial' (inWindow). avoid(day): a day
  * the league keeps off (within two days of a cup match, E). rest: Saturdays a league with weeks to spare leaves free,
- * spread through the season (E). */
-export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null, windows = true, rest = 0 } = {}) {
+ * spread through the season (E). night(day): a day only a midweek round keeps off (a European night, P: the leagues keep
+ * UEFA's weeks free of midweek rounds). */
+export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null, windows = true, rest = 0, night = () => false } = {}) {
   let sat = dayOf(y, m, d);
-  const blocked = (day) => inRanges(day, [...(windows ? WINDOWS : []), ...breaks]);
+  const blocked = (day) => (windows !== false && inWindow(day, windows === 'partial')) || inRanges(day, breaks);
   // later seasons open on the nearest Saturday, before a window rather than after it: weekdays drift a day a year,
   // and always moving on had a Bundesliga season open two weeks late
   sat += ((6 - parts(sat).w + 3) % 7) - 3;
@@ -33,7 +62,7 @@ export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null,
     if (mid.has(r) && r > 0 && out[r - 1].hour === 15) {
       // only between two league Saturdays, never just before an international window or a break, nor near a cup match
       const day = out[r - 1].day + (mid.get(r) % 2 ? 4 : 3);
-      if (!blocked(sat) && !avoid(day)) { out.push({ day, hour: 20 }); if (off.has(r)) off.add(r + 1); continue; }
+      if (!blocked(sat) && !avoid(day) && !night(day)) { out.push({ day, hour: 20 }); if (off.has(r)) off.add(r + 1); continue; }
       mid.set(r + 1, mid.get(r));
     }
     while (blocked(sat) || avoid(sat)) sat += 7;
@@ -46,11 +75,11 @@ export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null,
 }
 /** Knockout weeks after the last round: a two-legged round on the Wednesday (20:00) and the Saturday, a single match on
  * the Saturday (E: the real play-offs mostly keep this rhythm). */
-function koWeeks(last, legsList, breaks, avoid, windows = true) {
-  const blocked = (day) => inRanges(day, [...(windows ? WINDOWS : []), ...breaks]) || avoid(day);
+function koWeeks(last, legsList, breaks, avoid, windows = true, night = () => false) {
+  const blocked = (day) => (windows !== false && inWindow(day, windows === 'partial')) || inRanges(day, breaks) || avoid(day);
   let sat = last + ((6 - parts(last).w + 7) % 7 || 7);
   return legsList.map((legs) => {
-    while (blocked(sat) || (legs === 2 && (avoid(sat - 3) || sat - 3 <= last + 2))) sat += 7;
+    while (blocked(sat) || (legs === 2 && (avoid(sat - 3) || night(sat - 3) || sat - 3 <= last + 2))) sat += 7;
     const out = legs === 2 ? [{ day: sat - 3, hour: 20 }, { day: sat, hour: 15 }] : [{ day: sat, hour: 15 }];
     last = sat;
     sat += 7;
@@ -58,7 +87,7 @@ function koWeeks(last, legsList, breaks, avoid, windows = true) {
   });
 }
 /** A real cup date moved k years on, kept on its weekday (a Wednesday round stays a Wednesday). */
-function moved(s, k) {
+export function moved(s, k) {
   const [y, m, d] = s.split('-').map(Number), w0 = parts(dayOf(y, m, d)).w;
   let x = dayOf(y + k, m, d);
   x += ((w0 - parts(x).w + 10) % 7) - 3;
@@ -89,12 +118,17 @@ function countOf(st, clubs) {
 // ---------- the plan ----------
 /** A season: o = { league, yi (the league's season index from the career's first), clubs (the dice's order), meta
  * (career.js LEAGUES: start, legs, breaks), cup (the pack's cup, or null), po (second-tier clubs for relegation
- * play-offs, best first), enter (the cup's entrants per round: [[club, ...], ...]) }. */
+ * play-offs, best first), enter (the cup's entrants per round: [[club, ...], ...]), eu (the European cup the coach's
+ * club plays, career.js: { key, name, clubs in pot order, assoc, coef, pots, per, lp: [[day, ...] a matchday], ko: { po,
+ * r16, qf, sf: [[day, ...] a leg], final: [[day]] }, draw: [[home, away, matchday, day]] or null to draw it }) }. */
 export function plan(o) {
   const stages = F.stagesOf(o.league, o.yi, o.meta.legs ?? 2).filter((s) => s.kind !== 'po' || (o.po?.length ?? 0) >= s.places.length);
   const [y, m, d] = F.startOf(o.league, o.yi, o.meta.start), breaks = o.meta.breaks ?? [];
   const cup = cupPlan(o.cup, o.league, o.yi), cupDays = cup ? cup.flatMap((r) => r.days) : [];
   const avoid = (day) => cupDays.some((x) => Math.abs(x - day) <= 2);
+  // the European nights keep the league's midweek rounds off, never its Saturdays
+  const eu = o.eu ?? null, euDays = eu ? [...eu.lp.flat(), ...Object.values(eu.ko).flat(2)] : [];
+  const night = (day) => euDays.some((x) => Math.abs(x - day) <= 2);
   // the league's real span (career.js LEAGUES end): its first run of table rounds ends near its real last day, not as
   // soon as the Saturdays allow (v1 QA: the Primeira Liga ended on 20 March, Ligue 1 on 10 April, the Premier League
   // on 1 May with 10 midweek rounds)
@@ -117,7 +151,7 @@ export function plan(o) {
       // cup weekends push league Saturdays on: more league rounds move midweek until the run ends no later than its
       // real last day, or than it would without the cup where that is not known (the real leagues do the same; E how
       // many). With a real last day, midweek rounds come only as needed, and weeks to spare become free Saturdays
-      const nR = R.reduce((s, x) => s + x, 0), opt = { mids: st.mids, windows: st.windows !== false };
+      const nR = R.reduce((s, x) => s + x, 0), opt = { mids: st.mids, windows: st.windows ?? true, night };
       const target = span != null && i === 0 ? dayOf(...at) + span : null;
       const end0 = target ?? schedule(...at, nR, breaks, () => false, opt).at(-1).day;
       let M = opt.mids ?? (target != null ? 0 : Math.round((nR * 5) / 38)), cal = schedule(...at, nR, breaks, avoid, { ...opt, mids: M });
@@ -133,13 +167,18 @@ export function plan(o) {
     } else {
       // a relegation play-off comes straight after the last round, as the leagues play theirs before June's
       // international window (Bundesliga 27 and 31 May 2027, P); with the leagues' real last days it fell on 19 June
-      const wk = koWeeks(last, st.kind === 'po' ? [2] : st.legs, breaks, avoid, st.kind !== 'po' && st.windows !== false);
+      const wk = koWeeks(last, st.kind === 'po' ? [2] : st.legs, breaks, avoid, st.kind === 'po' ? false : st.windows ?? true, night);
       st.slots = wk.map((legs) => legs.map(add));
       last = wk.at(-1).at(-1).day;
       i++;
     }
   }
   const cupRounds = cup?.map((r) => ({ ...r, slots: r.days.map((day) => add({ day, hour: [0, 5, 6].includes(parts(day).w) ? 15 : 20 })), ties: [], days: undefined }));
+  // Europe: a slot for each night (20:00), and a Sunday beside each league Saturday two days after a European Thursday,
+  // for the clubs that played then (sundays below)
+  const euSlots = eu && { lp: eu.lp.map((ds) => ds.map((day) => add({ day, hour: 20 }))), ko: Object.fromEntries(Object.entries(eu.ko).map(([k, legs]) => [k, legs.map((ds) => ds.map((day) => add({ day, hour: 20 })))])) };
+  const sun = {}, thu = new Set(euDays.filter((x) => parts(x).w === 4));
+  if (eu) for (const st of stages) if (TABLE.has(st.kind)) for (const i of st.slots) if (raw[i].hour === 15 && thu.has(raw[i].day - 2)) sun[i] = add({ day: raw[i].day + 1, hour: 15 });
   // one calendar in time order: fixtures point at a slot by index
   const order = raw.map((s, i) => [s.day * 24 + s.hour, i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]), at = new Map(order.map(([, i], k) => [i, k]));
   const re = (x) => (Array.isArray(x) ? x.map(re) : at.get(x));
@@ -152,6 +191,9 @@ export function plan(o) {
     league: o.league, yi: o.yi, clubs: [...o.clubs].sort(), order: o.clubs, rounds: order.map(([, i]) => raw[i]), stages: stages.map((s) => ({ ...s, made: false, ties: [] })), of,
     fixtures: [], ties: [], groups: [], tt: 0, po: (o.po ?? []).slice(0, 3),
     cup: cupRounds ? { name: o.cup.name, venue: o.cup.venue ?? null, rounds: cupRounds, enter: o.enter ?? [], at: 0, bye: [], done: false, winner: null } : null,
+    eu: eu ? { key: eu.key, name: eu.name, venue: eu.venue ?? null, clubs: eu.clubs, assoc: eu.assoc, coef: eu.coef ?? {}, str: eu.str ?? {}, pots: eu.pots, per: eu.per, draw: eu.draw ?? null,
+      lp: re(euSlots.lp), ko: Object.fromEntries(Object.entries(euSlots.ko).map(([k, v]) => [k, re(v)])), sun: Object.fromEntries(Object.entries(sun).map(([a, b]) => [at.get(Number(a)), at.get(b)])),
+      made: false, at: 0, lpFx: [], table: null, ties: [], done: false, winner: null } : null,
   };
   return S;
 }
@@ -168,6 +210,7 @@ export function nextOf(S, club) {
 export function whatOf(S, f) {
   const leg = (T) => (T && S.fixtures[T.fx[0]] !== f && T.fx.length > 1 ? ', second leg' : T?.fx.length > 1 ? ', first leg' : '');
   if (f.cup != null) { const T = S.ties[f.tie]; return `${S.cup.name}, ${S.cup.rounds[f.cup].name.toLowerCase()}${leg(T)}`; }
+  if (f.eu) return f.md != null ? `${S.eu.name}, league phase, matchday ${f.md + 1} of ${S.eu.lp.length}` : f.k === 4 ? `${S.eu.name} final` : `${S.eu.name}, ${EU_ROUND[f.k]}${leg(S.ties[f.tie])}`;
   const st = S.stages[f.st];
   if (st.kind === 'po') return `Relegation play-off${leg(S.ties[f.tie])}`;
   if (st.kind === 'ko') return `${st.name}, ${st.rounds[f.k]}${leg(S.ties[f.tie])}`;
@@ -185,6 +228,7 @@ export function winners(S) {
   const out = [];
   for (const st of S.stages) if (st.kind === 'ko' && st.ties.length === st.slots.length) { const T = S.ties[st.ties.at(-1)[0]]; if (T?.w) out.push([st.name, T.w]); }
   if (S.cup?.winner) out.push([S.cup.name, S.cup.winner]);
+  if (S.eu?.winner) out.push([S.eu.name, S.eu.winner]);
   return out;
 }
 /** How far a club went in the cup: the index of the round it went out in, the round count when it won it, null when it
@@ -261,8 +305,14 @@ function drawCup(S, k, clubs, ctx) {
   }
   C.at = k + 1;
 }
-/** Makes whatever the matches played so far allow: the next stage, the next knockout round, the next cup draw. */
+/** Makes whatever the matches played so far allow: the next stage, the next knockout round, the next cup draw, the
+ * European cup's next round; then moves the league matches that follow a European Thursday to the Sunday. */
 function generate(S, ctx) {
+  const made = makeNext(S, ctx);
+  if (made && S.eu) sundays(S);
+  return made;
+}
+function makeNext(S, ctx) {
   for (let si = 0; si < S.stages.length; si++) {
     const st = S.stages[si];
     if (!st.made) { if (si > 0 && !stageDone(S, si - 1)) break; makeStage(S, si, S.order); return true; }
@@ -285,7 +335,91 @@ function generate(S, ctx) {
       return true;
     }
   }
-  return false;
+  return Boolean(S.eu) && euStep(S, ctx);
+}
+
+// ---------- the European cup (europe.js formats; research/10) ----------
+/** The knockout rounds after the league phase, by the tie's k. */
+export const EU_ROUND = ['knockout play-off', 'round of 16', 'quarter-final', 'semi-final', 'final'];
+export const EU_ROUNDS = ['knockout play-offs', 'round of 16', 'quarter-finals', 'semi-finals', 'final'];
+const EU_KEY = ['po', 'r16', 'qf', 'sf', 'final'];
+/** A European tie: two legs with extra time and penalties (no away goals, P), the final one match on neutral ground; a
+ * round's ties spread over its nights in turn (the Champions League's Tuesday and Wednesday). */
+function euTie(S, U, k, j, hi, lo, extra = {}) {
+  const legs = k === 4 ? 1 : 2, slots = U.ko[EU_KEY[k]].map((ds) => ds[j % ds.length]);
+  return addTie(S, { hi, lo, et: true, pens: true, eu: U.key, k, ...(k === 4 ? { n: 1 } : {}), ...extra }, legs, slots, { eu: U.key, k });
+}
+/** The European cup's next step: the league phase's fixtures (the real draw, or one drawn by UEFA's rules), then once
+ * its last matchday is in, the table and the knockout play-offs (9th-24th), the round of 16 with the bracket, and the
+ * rounds to the final, whose winners keep the better place in the bracket (P: a club that knocks out a seed takes
+ * its place, and the better place hosts the second leg). */
+function euStep(S, ctx) {
+  const U = S.eu;
+  if (U.done) return false;
+  if (!U.made) {
+    U.made = true;
+    let rows = U.draw;
+    if (!rows) {
+      const fx = E.drawLeague(ctx.rnd, U.clubs.map((name) => ({ name, assoc: U.assoc[name] })), { pots: U.pots, per: U.per });
+      const md = fx && E.matchdays(ctx.rnd, U.clubs.length, fx, U.lp.length);
+      if (!md) throw new Error(`no ${U.name} draw`);
+      rows = fx.map(([h, a], k) => [U.clubs[h], U.clubs[a], md[k], null]);
+    }
+    const turn = U.lp.map(() => 0);
+    for (const [h, a, md, day] of rows) {
+      const ds = U.lp[md], r = (day != null ? ds.find((x) => S.rounds[x].day === day) : null) ?? ds[turn[md]++ % ds.length];
+      U.lpFx.push(addFx(S, { r, h, a, eu: U.key, md }));
+    }
+    return true;
+  }
+  if (U.at === 0) {
+    const fx = U.lpFx.map((i) => S.fixtures[i]);
+    if (fx.some((f) => !f.s)) return false;
+    U.table = E.phaseTable(U.clubs, fx, U.coef).map((r) => r.club);
+    U.ties[0] = E.playoffTies(ctx.rnd, U.table).map((t, j) => euTie(S, U, 0, j, t.hi, t.lo, { band: t.band }));
+    U.at = 1;
+    return true;
+  }
+  const cur = U.ties[U.at - 1].map((i) => S.ties[i]);
+  if (!cur.every((T) => T.w)) return false;
+  if (U.at === 5) { U.done = true; U.winner = cur[0].w; return true; }
+  if (U.at === 1) {
+    const br = E.bracketOf(ctx.rnd, E.r16Ties(ctx.rnd, U.table, cur.map((T) => ({ club: T.w, band: T.band }))));
+    U.ties[1] = br.map((t, j) => euTie(S, U, 1, j, t.hi, t.lo, { pos: t.pos }));
+  } else {
+    U.ties[U.at] = [];
+    for (let j = 0; j < cur.length; j += 2) {
+      const [p, q] = cur[j].pos <= cur[j + 1].pos ? [cur[j], cur[j + 1]] : [cur[j + 1], cur[j]];
+      U.ties[U.at].push(euTie(S, U, U.at, j / 2, p.w, q.w, { pos: p.pos }));
+    }
+  }
+  U.at++;
+  return true;
+}
+/** A league club that played a European match on a Thursday plays its next league match on the Sunday (E: the leagues
+ * move them, as the Premier League and the Primeira Liga do; the Saturday gave 43 hours' rest). */
+function sundays(S) {
+  const U = S.eu, thu = new Map();
+  if (!Object.keys(U.sun).length) return;
+  for (const f of S.fixtures) if (f.eu && parts(S.rounds[f.r].day).w === 4) for (const x of [f.h, f.a]) { if (!thu.has(x)) thu.set(x, new Set()); thu.get(x).add(S.rounds[f.r].day); }
+  for (const f of S.fixtures) {
+    if (f.s || f.eu || f.cup != null || U.sun[f.r] == null) continue;
+    const day = S.rounds[f.r].day - 2;
+    if (thu.get(f.h)?.has(day) || thu.get(f.a)?.has(day)) f.r = U.sun[f.r];
+  }
+}
+/** The league phase's table so far (europe.js: UEFA's tie-breakers). */
+export const euTable = (S) => E.phaseTable(S.eu.clubs, S.eu.lpFx.map((i) => S.fixtures[i]).filter((f) => f.s), S.eu.coef);
+/** How far a club went in Europe: at 0 the league phase (rank: its place), 1 the round of 16, 2 the quarter-finals, 3
+ * the semi-finals, 4 the final, 5 won; po: it played the knockout play-offs; out: it is out. null when not in. */
+export function euRun(S, club) {
+  const U = S.eu;
+  if (!U || !U.clubs.includes(club)) return null;
+  const rank = U.table ? U.table.indexOf(club) + 1 : null, po = (U.ties[0] ?? []).some((i) => S.ties[i].hi === club || S.ties[i].lo === club);
+  if (U.winner === club) return { at: 5, rank, po, out: false };
+  for (let k = U.ties.length - 1; k >= 1; k--) for (const i of U.ties[k] ?? []) { const T = S.ties[i]; if (T.hi === club || T.lo === club) return { at: k + (T.w === club ? 1 : 0), rank, po, out: Boolean(T.w && T.w !== club) }; }
+  const T0 = (U.ties[0] ?? []).map((i) => S.ties[i]).find((T) => T.hi === club || T.lo === club);
+  return { at: T0?.w === club ? 1 : 0, rank, po, out: Boolean(rank > 24 || (T0?.w && T0.w !== club)) };
 }
 
 // ---------- settling ties ----------
@@ -330,4 +464,4 @@ export function settle(S, club, ctx, until = Infinity) {
   throw new Error('season did not settle');
 }
 /** Whether the whole season is played: every stage, every tie, the cup. */
-export const over = (S) => S.fixtures.every((f) => f.s) && S.stages.every((_, i) => stageDone(S, i)) && (!S.cup || S.cup.done);
+export const over = (S) => S.fixtures.every((f) => f.s) && S.stages.every((_, i) => stageDone(S, i)) && (!S.cup || S.cup.done) && (!S.eu || S.eu.done);

@@ -78,9 +78,9 @@ export const FORMATS = {
   // to penalties (P: 2025/26, "Toluca won 9-8 on penalty kicks"), after extra time (E). No relegation since 2020 (P).
   'Liga MX': {
     stages: [
-      { kind: 'rr', legs: 1, name: 'Apertura', t: 0 },
+      { kind: 'rr', legs: 1, name: 'Apertura', t: 0, windows: 'partial' },
       { kind: 'ko', name: 'Apertura Liguilla', t: 0, top: 8, legs: [2, 2, 2], rounds: ['quarter-final', 'semi-final', 'final'], et: [false, false, true] },
-      { kind: 'rr', legs: 1, name: 'Clausura', t: 1, flip: true, start: '01-09' },
+      { kind: 'rr', legs: 1, name: 'Clausura', t: 1, flip: true, start: '01-09', windows: 'partial' },
       { kind: 'ko', name: 'Clausura Liguilla', t: 1, top: 8, legs: [2, 2, 2], rounds: ['quarter-final', 'semi-final', 'final'], et: [false, false, true] },
     ],
   },
@@ -90,9 +90,9 @@ export const FORMATS = {
   // and penalties (P). The aggregate table's last goes down (P; the relegation by average is left out).
   'Liga Profesional': {
     stages: [
-      { kind: 'groups', name: 'Apertura', t: 0, legs: 1, inter: true, zones: 'arg' },
+      { kind: 'groups', name: 'Apertura', t: 0, legs: 1, inter: true, zones: 'arg', windows: 'partial' },
       { kind: 'ko', name: 'Apertura play-offs', t: 0, top: 8, per: 'group', legs: [1, 1, 1, 1], rounds: ['round of 16', 'quarter-final', 'semi-final', 'final'], et: [true, true, true, true], neutral: true },
-      { kind: 'groups', name: 'Clausura', t: 1, legs: 1, inter: true, zones: 'arg', flip: true, start: '07-23' },
+      { kind: 'groups', name: 'Clausura', t: 1, legs: 1, inter: true, zones: 'arg', flip: true, start: '07-23', windows: 'partial' },
       { kind: 'ko', name: 'Clausura play-offs', t: 1, top: 8, per: 'group', legs: [1, 1, 1, 1], rounds: ['round of 16', 'quarter-final', 'semi-final', 'final'], et: [true, true, true, true], neutral: true },
     ],
   },

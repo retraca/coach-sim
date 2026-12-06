@@ -46,8 +46,11 @@ export function index(raw) {
   const starts = (a, b) =>
     a.club !== b.club || unk.has(a.id) || unk.has(b.id) ? null : together.get(key(a.id, b.id)) || 0;
   const D = { leagues: raw.leagues, lgname: (lg) => raw.lgname?.[lg] || lg, attrs: raw.attrs, clubs, players, formations: raw.formations, fit: raw.fit, built: raw.built,
-    byId: new Map(players.map((p) => [p.id, p])), club: new Map(clubs.map((c) => [c.name, c])), starts, cups: raw.cups ?? null };
+    byId: new Map(players.map((p) => [p.id, p])), club: new Map(clubs.map((c) => [c.name, c])), starts, cups: raw.cups ?? null,
+    // the 2026/27 UEFA club competitions (v1.1 row 7; build.py's `europe`), null in an older pack
+    europe: raw.europe ?? null };
   if (raw.cups) cupClubs(D);
+  if (raw.europe) euroClubs(D);
   return D;
 }
 
@@ -76,22 +79,63 @@ function cupClubs(D) {
     for (const [name, tier, rows] of cup.pool ?? []) {
       if (D.club.has(name)) continue;
       const t = Math.min(4, Math.max(2, tier ?? 3)), club = { name, league: null, cup: lg, tier: tier ?? null, est: true, formation: '4-4-2', xi: [], squad: [] };
-      // the squad lists give a shirt number as text ("1"); the engine reads a number
-      for (const [pn, no, nat, pos] of rows) {
-        const L = byLine[pos] ?? byLine.MF, tp = L[h32(`${name}:${pn}`) % L.length];
-        club.squad.push({ id: ++id, name: pn, club: name, league: null, role: tp.role, level: tp.level, foot: null, age: null, nat, shirt: Number(no) > 0 ? Number(no) : null, min: 0, pos: tp.pos, a: tp.a,
-          height: tp.height, tend: null, weight: 0, until: null, last: null, est: true, key: plain(`${pn} ${name}`), line: pos, j0: 999 });
-      }
-      // the eleven: a keeper, four defenders, four midfielders and two forwards, in the order the page lists them
-      const pick = (line, n) => club.squad.filter((p) => p.line === line).slice(0, n);
-      let xi = [...pick('GK', 1), ...pick('DF', 4), ...pick('MF', 4), ...pick('FW', 2)];
-      for (const p of club.squad) if (xi.length < 11 && !xi.includes(p)) xi.push(p);
-      xi = xi.slice(0, 11);
       // scale the whole squad so the eleven stands TIER_GAP below the league's usual eleven
-      const k = (mu - TIER_GAP[t] * sd) / (mean(xi.map((p) => p.level)) || 1);
-      for (const p of club.squad) { p.level *= k; p.a = p.a.map((x) => Math.min(0.99, Math.max(0.02, x * k))); D.byId.set(p.id, p); }
-      club.xi = xi.map((p) => p.id);
-      D.club.set(name, club);
+      id = estSide(D, club, rows, byLine, mu - TIER_GAP[t] * sd, id);
     }
+  }
+}
+
+/** An estimated side's men from its squad rows [name, shirt, nationality, GK/DF/MF/FW]: each copies a man of the same
+ * line from byLine (picked by a hash of the names), then the whole squad is scaled so its eleven's mean level is
+ * `target`. Fills club.squad and club.xi, files the men in D.byId and the club in D.club; returns the last id used. */
+function estSide(D, club, rows, byLine, target, id) {
+  const name = club.name;
+  // each man's copy by a hash of the names; within a line the stronger copies then go to the men the page lists first,
+  // so the eleven picked below in that order is the squad's best, as a real eleven is (copies in page order left the
+  // bench stronger than the eleven in 39% of the European sides and 46% of the cup sides; 0.7% of our league clubs)
+  const tps = rows.map(([pn, , , pos]) => { const L = byLine[pos] ?? byLine.MF; return L[h32(`${name}:${pn}`) % L.length]; });
+  for (const line of new Set(rows.map((r) => r[3]))) {
+    const at = rows.flatMap((r, i) => (r[3] === line ? [i] : [])), best = at.map((i) => tps[i]).sort((x, y) => y.level - x.level);
+    at.forEach((i, k) => { tps[i] = best[k]; });
+  }
+  // the squad lists give a shirt number as text ("1"); the engine reads a number
+  for (const [i, [pn, no, nat, pos]] of rows.entries()) {
+    const tp = tps[i];
+    club.squad.push({ id: ++id, name: pn, club: name, league: null, role: tp.role, level: tp.level, foot: null, age: null, nat, shirt: Number(no) > 0 ? Number(no) : null, min: 0, pos: tp.pos, a: tp.a,
+      height: tp.height, tend: null, weight: 0, until: null, last: null, est: true, key: plain(`${pn} ${name}`), line: pos, j0: 999 });
+  }
+  // the eleven: a keeper, four defenders, four midfielders and two forwards, in the order the page lists them
+  const pick = (line, n) => club.squad.filter((p) => p.line === line).slice(0, n);
+  let xi = [...pick('GK', 1), ...pick('DF', 4), ...pick('MF', 4), ...pick('FW', 2)];
+  for (const p of club.squad) if (xi.length < 11 && !xi.includes(p)) xi.push(p);
+  xi = xi.slice(0, 11);
+  const k = target / (mean(xi.map((p) => p.level)) || 1);
+  for (const p of club.squad) { p.level *= k; p.a = p.a.map((x) => Math.min(0.99, Math.max(0.02, x * k))); D.byId.set(p.id, p); }
+  club.xi = xi.map((p) => p.id);
+  D.club.set(name, club);
+  return id;
+}
+
+// ---------- the European cups' clubs from outside our leagues (v1.1 row 7) ----------
+/** The European sides from associations outside our leagues (and Torreense, from Portugal's second tier) as the cups'
+ * lower-division clubs are made: real names, shirts, nationalities and lines from the Wikipedia squad list
+ * (tools/players/euro_clubs.py); each man copies one of the same line from the three pack clubs whose usual eleven
+ * stands nearest the side's target level, and the squad is scaled so its eleven's mean level is the Club Elo line's
+ * (fit: usual-eleven mean level = a + b * Elo over the in-pack clubs in the three competitions). Their ids start at
+ * 9,500,000, above the cups' (9,000,001 on, about 13,500 men). */
+export const EURO_ID0 = 9500000;
+function euroClubs(D) {
+  const { a, b } = D.europe.fit;
+  const level = (c) => mean(c.xi.map((i) => D.byId.get(i)?.level ?? 0));
+  const ours = D.clubs.map((c) => [c, level(c)]);
+  let id = EURO_ID0;
+  for (const [name, assoc, elo, coef, rows] of D.europe.est) {
+    if (D.club.has(name)) continue;  // a name clash (eucheck fails on it)
+    const target = a + b * elo;
+    const near = [...ours].sort((x, y) => Math.abs(x[1] - target) - Math.abs(y[1] - target)).slice(0, 3).flatMap(([c]) => c.squad);
+    const byLine = {};
+    for (const p of near) (byLine[lineOf(p.role)] ??= []).push(p);
+    const club = { name, league: null, europe: assoc, est: true, elo, coef, target, formation: '4-4-2', xi: [], squad: [] };
+    id = estSide(D, club, rows, byLine, target, id);
   }
 }

@@ -45,7 +45,8 @@ const VERSION = [
   'Matches in 2D and 3D, with a TV and a tactical camera.',
   'Eight team plans, the whiteboard phase by phase, a job for any one man, Plan B, shouts and substitutions.',
   "Careers in each league's real format, with its domestic cup where it has one: training weeks, fitness, injuries, the board, contracts, the academy, transfers, loans and job offers.",
-  'Not yet: second tiers (no club goes up or down), the European cups and national teams.',
+  "The Champions League, Europa League and Conference League: this season on their real draw and nights, then places from your league's final table (no qualifying rounds yet: a place goes straight to the league phase). Russian clubs are banned, as they are now.",
+  'Not yet: second tiers (no club goes up or down), national teams, the club cups outside Europe, and Europe for the Swedish and Norwegian leagues (their seasons run January to December).',
 ];
 
 /** Open the guide. `first`: the visit's automatic opening, whose button starts the game rather than closing a page. */
