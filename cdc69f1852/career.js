@@ -481,7 +481,10 @@ function startWords(D, c, head) {
   // a split whose groups differ (Greece 4, 4 and 6, the Czech league 6, 4 and 6) gives a range until the table splits
   const lo = leagueGames(c, true);
   event(c, head, `${S.label}: ${lo < n ? `${lo} to ${n}` : n} ${D.lgname(c.league).replace(/ \(.*\)$/, '')} matches${done ? `, ${done} played` : ''}${nf ? `, the ${done ? 'next' : 'first'} on ${dateText(nf.day)}` : ''}.${S.note ? ` ${S.note}` : ''}`);
-  event(c, `The board's aim for the season: ${c.board.aim.say}`, `They judge you on results after your first ${HONEYMOON} matches, and meet you after the 6th and the 12th.`);
+  // arriving mid-season the timetable fits the matches left (QA sweep 2: "meet you after the 6th and the 12th" with 6
+  // matches of 34 left): the meetings still to come, the honeymoon's rest carried into next season
+  const left = n - (done || 0), meets = MEETINGS.filter((k) => k > (done || 0));
+  event(c, `The board's aim for the season: ${c.board.aim.say}`, `They judge you on results after your first ${HONEYMOON} matches${left < HONEYMOON ? `: the ${plural(left, 'league match', 'league matches')} left this season and ${HONEYMOON - left} of next season's` : ''}${meets.length ? `, and meet you after the club's ${meets.map(ordinal).join(' and the ')} match.` : '. Their next word this season is the review at its end.'}`);
   if (c.board.cup) event(c, `In the ${c.season.cup.name} they want you to ${c.board.cup.say.charAt(0).toLowerCase()}${c.board.cup.say.slice(1)}`, `${c.board.cup.why} ${cupSay(D, c.season.league)}`.trim());
   euStart(c);
 }
@@ -722,10 +725,17 @@ function dutyOf(D, c, nat, r, id, W, u21 = false) {
   if (r.t) return { ...base, from: r.t.T.from, back: r.t.days.at(-1) + I.restAfter(r.t.stage), games: r.t.days, tour: r.t.T.key, stage: r.t.stage, lag: 0 };
   return { ...base, from: W.a, back: I.backDay(W, same), games: W.games, lag: I.jetLag(nat, c.league).days, u21 };
 }
+/** Short names for a list of men: each surname, or the whole name where two in the list share one (QA sweep 2: "Borja
+ * and Borja (Colombia)", "Espinoza for Borja (LB) ... Lara for Borja on the bench"). */
+export function namer(D, ids) {
+  const sn = (id) => surname(who(D, id)?.name ?? '?'), by = new Map();
+  for (const id of ids) if (id != null) by.set(sn(id), (by.get(sn(id)) ?? new Set()).add(Number(id)));
+  return (id) => ((by.get(sn(id))?.size ?? 0) > 1 ? who(D, id)?.name ?? sn(id) : sn(id));
+}
 /** "Saka, Rice and Madueke (England); Saliba (France)". */
 function byNation(D, list) {
-  const g = {};
-  for (const [id, team] of list) (g[team] ??= []).push(surname(who(D, id)?.name ?? '?'));
+  const g = {}, nm = namer(D, list.map(([id]) => id));
+  for (const [id, team] of list) (g[team] ??= []).push(nm(id));
   return Object.entries(g).map(([team, n]) => `${n.length > 1 ? `${n.slice(0, -1).join(', ')} and ${n.at(-1)}` : n[0]} (${team})`).join('; ');
 }
 /** A day of the coach's real calendar: FIFA's notice comes 15 days before a window, and the nations name their men. A
@@ -745,7 +755,7 @@ function intlDay(D, c, day) {
     c.intl.log = [...(c.intl.log ?? []), { w: W.id, went: went.length, u21: u21.length, tour: tour.length, pulled: pulled.length, hurt: hurt.length }].slice(-12);
     const when = `${dateText(W.a)} to ${dateText(W.b)}`, backs = [...new Set([...went, ...u21].map(([id]) => c.players[id].duty.back))].sort((a, b) => a - b);
     const text = went.length + u21.length + tour.length === 0 ? `None of your men ${pulled.length + hurt.length ? 'leaves' : 'is called up'} for the international break (${when}).`
-      : `${tour.length && !went.length && !u21.length ? 'Called up for the summer tournaments' : `International call-ups for ${when}`}: ${[went.length && byNation(D, went), u21.length && `under-21s ${byNation(D, u21)}`, tour.length && byNation(D, tour)].filter(Boolean).join('; ')}.`;
+      : `${tour.length && !went.length && !u21.length ? 'Called up for the summer tournaments' : `International call-ups for ${when}`}: ${[went.length && byNation(D, went), tour.length && byNation(D, tour), u21.length && `under-21s ${byNation(D, u21)}`].filter(Boolean).join('; ')}.`;
     const why = [
       went.length + u21.length && `They leave on ${dateText(W.a)} for up to ${W.games.length} matches and are back for training on ${backs.map((d) => dateText(d)).join(' or ')}${backs.length > 1 ? ' (a day later for those flying home from another continent)' : ''}.`,
       tour.length && `The tournament men leave on ${dateText(W.a)} and come back three weeks after their team's last match, four after a semi-final or the final.`,
@@ -811,7 +821,7 @@ function backHome(D, c, id, ps, day, home) {
 function homeWords(D, c, home, day) {
   const back = home.filter((x) => x.u), out = home.filter((x) => x.out);
   if (back.length) {
-    const say = back.map(({ id, u }) => `${surname(who(D, id).name)} (${u.team}${u.tour ? `, ${I.TOURNEYS.find((t) => t.key === u.tour).name}` : ''}: ${u.caps ? `${plural(u.caps, 'match', 'matches')}, ${u.mins} minutes` : 'no minutes'}${u.hurt ? ', sent home injured' : ''}${u.lag > 0 ? `, jet lag for ${plural(Math.ceil(u.lag), 'day')}` : ''})`);
+    const nm = namer(D, back.map(({ id }) => id)), say = back.map(({ id, u }) => `${nm(id)} (${u.team}${u.tour ? `, ${I.TOURNEYS.find((t) => t.key === u.tour).name}` : ''}: ${u.caps ? `${plural(u.caps, 'match', 'matches')}, ${u.mins} minutes` : 'no minutes'}${u.hurt ? ', sent home injured' : ''}${u.lag > 0 ? `, jet lag for ${plural(Math.ceil(u.lag), 'day')}` : ''})`);
     const lag = back.some(({ u }) => u.lag > 0);
     event(c, `Back from international duty: ${say.join('; ')}.`, `Back for training on ${dateText(day)}.${lag ? ' Jet lag: about a day for each time zone flown east, half a day for each flown west; it costs a little of their legs until their body clock catches up.' : ''}`, day);
   }
@@ -839,7 +849,7 @@ function summerIntl(D, c, ended) {
     Object.assign(ps, { sharp: 0.3 + 0.5 * share, fit: Math.max(0, ps.fit - 0.1 * (1 - share)) });
     if (u.back > c.day) ps.duty = { ...u, from: c.day, games: [], told: true, summer: true };
     const T = I.TOURNEYS.find((t) => t.key === u.tour);
-    lines.push(`${who(D, id).name} played for ${u.team} at the ${T.name} (${I.stageWords(u.stage)}, ${u.caps ? `${plural(u.caps, 'match', 'matches')}` : 'no minutes'}) and is back for training on ${dateText(u.back)}${share < 1 ? `, missing ${share <= 0 ? 'all six weeks' : `${plural(Math.round(42 * (1 - share)), 'day')} of the six weeks`} of pre-season` : ''}`);
+    lines.push(`${who(D, id).name} played for ${u.team} at the ${T.name} (${I.stageWords(u.stage)}; ${u.caps ? `he played in ${plural(u.caps, 'match', 'matches')}` : 'he did not play'}) and is back for training on ${dateText(u.back)}${share < 1 ? `, missing ${share <= 0 ? 'all six weeks' : `${plural(Math.round(42 * (1 - share)), 'day')} of the six weeks`} of pre-season` : ''}`);
   }
   c.intl.log = [...(c.intl.log ?? []), { w: W.id, went: 0, u21: 0, tour: lines.length, pulled: 0, hurt: 0, summer: true }].slice(-12);
   if (lines.length) event(c, `The summer's tournaments: ${lines.join('; ')}.`, 'After a tournament the men get three weeks off, four after a semi-final or the final, so they come back short of sharpness and fitness, and miss that much of pre-season.');
@@ -1100,7 +1110,7 @@ export function fillGaps(D, c, t = c.team, players = c.players) {
   return swaps;
 }
 /** Swaps in words: "Smith for Jones (RB)". */
-export const swapText = (D, swaps) => swaps.map((s) => (s.up ? `${s.in ? surname(who(D, s.in).name) : 'nobody'} onto the bench` : `${s.in ? surname(who(D, s.in).name) : 'nobody'} for ${surname(who(D, s.out).name)}${s.at === 'bench' ? ' on the bench' : ` (${s.at})`}`)).join(', ');
+export const swapText = (D, swaps) => { const nm = namer(D, swaps.flatMap((s) => [s.in, s.out])); return swaps.map((s) => (s.up ? `${s.in ? nm(s.in) : 'nobody'} onto the bench` : `${s.in ? nm(s.in) : 'nobody'} for ${nm(s.out)}${s.at === 'bench' ? ' on the bench' : ` (${s.at})`}`)).join(', '); };
 /** His top speed after an injury (1 when nothing lingers). */
 export const speedOf = (ps) => (ps.slow ?? []).reduce((s, x) => s * x.f, 1);
 export const injuryName = (k) => KINDS[k]?.name ?? k;
@@ -1316,7 +1326,7 @@ export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts =
   c.phase = 'plan';
   windowTick(D, c, nf.day, next);
   const g = next.day - nf.day, played = Object.entries(minutes).filter(([id, m]) => m >= 60 && c.players[id]).map(([id]) => id);
-  if (g <= 4 && played.length) event(c, `Short turnaround: ${g} days to ${weekday(next.day)}'s match against ${next.opp}.`, `${played.length} men played an hour or more and are at ${freshShown(freshAt(c.players[played[0]], c.now)).pct} now. A full match still leaves about 3% three days later: rest some from training, or rotate.`);
+  if (g <= 4 && played.length) event(c, `Short turnaround: ${g} days to ${weekday(next.day)}'s match against ${next.opp}.`, `${played.length} men played an hour or more and are at about ${freshShown(freshAt(c.players[played[0]], c.now)).pct}% now. A full match still leaves about 3% ${g >= 3 ? 'three days later' : `${plural(g, 'day')} later, and more`}: rest some from training, or rotate.`);
   return true;
 }
 /** The men on the pitch at the end: subs who came on, and starters still on (a starter with fewer minutes than a sub's
@@ -1690,7 +1700,8 @@ function sack(c, pos, n) {
 /** What the club page shows of the board: the aim, where you stand, form, honeymoon left, the meetings. */
 export function boardNow(c) {
   const B = c.board, tb = table(c), pos = tb.findIndex((r) => r.club === c.club) + 1, me = tb[pos - 1], next = MEETINGS.find((k) => k > me.p);
-  return { aim: B.aim, pos, played: me.p, w: wppg(B.pts), hm: B.hm, trap: TRAPDOOR, next: next && { at: next, in: next - me.p }, last: B.meets.filter((x) => x.season === c.idx).at(-1) ?? null };
+  const done = c.season.fixtures.filter((f) => f.s && f.cup == null && !f.eu && (f.h === c.club || f.a === c.club)).length;
+  return { aim: B.aim, pos, played: me.p, w: wppg(B.pts), hm: B.hm, left: Math.max(0, leagueGames(c) - done), trap: TRAPDOOR, next: next && { at: next, in: next - me.p }, last: B.meets.filter((x) => x.season === c.idx).at(-1) ?? null };
 }
 /** The season's review: aim met or missed, in words; a miss makes the board quicker to act next season (H, E). */
 function boardReview(c, pos) {

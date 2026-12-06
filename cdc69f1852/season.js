@@ -193,11 +193,14 @@ export function plan(o) {
     }
   }
   const cupRounds = cup?.map((r) => ({ ...r, slots: r.days.map((day) => add({ day, hour: [0, 5, 6].includes(parts(day).w) ? 15 : 20 })), ties: [], days: undefined }));
-  // Europe: a slot for each night (20:00), and a Sunday beside each league Saturday two days after a European Thursday,
-  // for the clubs that played then (sundays below)
+  // Europe: a slot for each night (20:00), a Sunday beside each league Saturday two days after a European Thursday, for
+  // the clubs that played then, and a Wednesday beside each midweek round two days after such a Sunday (sundays below)
   const euSlots = eu && { lp: eu.lp.map((ds) => ds.map((day) => add({ day, hour: 20 }))), ko: Object.fromEntries(Object.entries(eu.ko).map(([k, legs]) => [k, legs.map((ds) => ds.map((day) => add({ day, hour: 20 })))])) };
-  const sun = {}, thu = new Set(euDays.filter((x) => parts(x).w === 4));
-  if (eu) for (const st of stages) if (TABLE.has(st.kind)) for (const i of st.slots) if (raw[i].hour === 15 && thu.has(raw[i].day - 2)) sun[i] = add({ day: raw[i].day + 1, hour: 15 });
+  const sun = {}, wed = {}, thu = new Set(euDays.filter((x) => parts(x).w === 4));
+  if (eu) for (const st of stages) if (TABLE.has(st.kind)) for (const i of st.slots) {
+    if (raw[i].hour === 15 && thu.has(raw[i].day - 2)) sun[i] = add({ day: raw[i].day + 1, hour: 15 });
+    else if (raw[i].hour === 20 && thu.has(raw[i].day - 5)) wed[i] = add({ day: raw[i].day + 1, hour: 20 });
+  }
   // one calendar in time order: fixtures point at a slot by index
   const order = raw.map((s, i) => [s.day * 24 + s.hour, i]).sort((a, b) => a[0] - b[0] || a[1] - b[1]), at = new Map(order.map(([, i], k) => [i, k]));
   const re = (x) => (Array.isArray(x) ? x.map(re) : at.get(x));
@@ -212,6 +215,7 @@ export function plan(o) {
     cup: cupRounds ? { name: o.cup.name, venue: o.cup.venue ?? null, rounds: cupRounds, enter: o.enter ?? [], at: 0, bye: [], done: false, winner: null } : null,
     eu: eu ? { key: eu.key, name: eu.name, venue: eu.venue ?? null, clubs: eu.clubs, assoc: eu.assoc, coef: eu.coef ?? {}, str: eu.str ?? {}, pots: eu.pots, per: eu.per, draw: eu.draw ?? null,
       lp: re(euSlots.lp), ko: Object.fromEntries(Object.entries(euSlots.ko).map(([k, v]) => [k, re(v)])), sun: Object.fromEntries(Object.entries(sun).map(([a, b]) => [at.get(Number(a)), at.get(b)])),
+      wed: Object.fromEntries(Object.entries(wed).map(([a, b]) => [at.get(Number(a)), at.get(b)])),
       made: false, at: 0, lpFx: [], table: null, ties: [], done: false, winner: null } : null,
   };
   return S;
@@ -416,15 +420,23 @@ function euStep(S, ctx) {
   return true;
 }
 /** A league club that played a European match on a Thursday plays its next league match on the Sunday (E: the leagues
- * move them, as the Premier League and the Primeira Liga do; the Saturday gave 43 hours' rest). */
+ * move them, as the Premier League and the Primeira Liga do; the Saturday gave 43 hours' rest), and a midweek match
+ * two days after that Sunday moves to the Wednesday when both clubs are clear of other matches within two days of it
+ * (E: the Premier League's Europa League clubs play the midweek round's Wednesday; the Tuesday gave two days). */
 function sundays(S) {
-  const U = S.eu, thu = new Map();
+  const U = S.eu, days = new Map(), dayOf = (f) => S.rounds[f.r].day;
   if (!Object.keys(U.sun).length) return;
-  for (const f of S.fixtures) if (f.eu && parts(S.rounds[f.r].day).w === 4) for (const x of [f.h, f.a]) { if (!thu.has(x)) thu.set(x, new Set()); thu.get(x).add(S.rounds[f.r].day); }
+  for (const f of S.fixtures) for (const x of [f.h, f.a]) { if (!days.has(x)) days.set(x, []); days.get(x).push(f); }
+  const near = (f, d, k) => [f.h, f.a].some((x) => (days.get(x) ?? []).some((g) => g !== f && Math.abs(dayOf(g) - d) <= k && (k > 0 || g.eu)));
   for (const f of S.fixtures) {
     if (f.s || f.eu || f.cup != null || U.sun[f.r] == null) continue;
-    const day = S.rounds[f.r].day - 2;
-    if (thu.get(f.h)?.has(day) || thu.get(f.a)?.has(day)) f.r = U.sun[f.r];
+    if (near(f, dayOf(f) - 2, 0)) f.r = U.sun[f.r];
+  }
+  for (const f of S.fixtures) {
+    const w = U.wed?.[f.r];
+    if (f.s || f.eu || f.cup != null || w == null) continue;
+    const d = dayOf(f), two = [f.h, f.a].some((x) => (days.get(x) ?? []).some((g) => g !== f && dayOf(g) === d - 2));
+    if (two && !near(f, S.rounds[w].day, 2)) f.r = w;
   }
 }
 /** The league phase's table so far (europe.js: UEFA's tie-breakers). */
