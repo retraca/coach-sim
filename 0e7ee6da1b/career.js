@@ -11,9 +11,10 @@ import * as K from './cup.js';
 import * as J from './jobs.js';
 import * as I from './intl.js';
 import * as T2 from './tiers.js';
+import * as CD from './cards.js';
 import * as CC from './ccup.js';
 
-export const SCHEMA = 8; // 2: injuries (stage 1); 3: confidence, trust, promises and the board (stage 2); 4: seasons that change the squad (stage 3a); 5: transfers, loans and the windows (stage 3b); 6: real formats, cups, offers and chemistry (stage 3c); 7: second tiers, promotion and relegation (v1.1 row 9); 8: the other clubs' men out (v1.1 row 13); load() migrates 1-7
+export const SCHEMA = 9; // 2: injuries (stage 1); 3: confidence, trust, promises and the board (stage 2); 4: seasons that change the squad (stage 3a); 5: transfers, loans and the windows (stage 3b); 6: real formats, cups, offers and chemistry (stage 3c); 7: second tiers, promotion and relegation (v1.1 row 9); 8: the other clubs' men out (v1.1 row 13); 9: cards and bans (v1.1 row 15); load() migrates 1-8
 export const SLOTS = [1, 2, 3];
 
 // ---------- principles ----------
@@ -87,26 +88,43 @@ export const LEAGUES = {
   'Primeira Liga': { start: '2026-08-08', end: '2027-05-16', note: 'Start date assumed.' }, // end E
   // P (research/11 4.4): no round in FIFA's windows, and 41 days off in 2027 for the Women's World Cup in Brazil (24 June to
   // 25 July); the 41 days are E, 21 June to 31 July, ending a week after the final
-  'Brasileirão': { start: '2027-01-27', end: '2027-12-01', breaks: [[621, 731, 2027, "the Women's World Cup break"]] },
+  // the 2030 World Cup (research 14 section 3.2, P from 2026: from the weekend before the release to the Thursday before
+  // the final)
+  'Brasileirão': { start: '2027-01-27', end: '2027-12-01', breaks: [[621, 731, 2027, "the Women's World Cup break"], [527, 717, 2030, 'the World Cup break']] },
   Eredivisie: { start: '2026-08-08', end: '2027-05-16', note: 'Start date assumed.' }, // end E
-  'Liga Profesional': { start: '2027-01-23' },
+  // the 2030 World Cup and the Copas: no round from the weekend after the release to the Thursday after the final
+  // (research 14 section 3.2, P from 2024 and 2026); the Copas of 2028, 2032 and 2036 fall inside the gap between the
+  // Apertura and the Clausura, so theirs only name it
+  'Liga Profesional': { start: '2027-01-23', breaks: [[605, 712, 2028, 'the Copa América break'], [603, 724, 2030, 'the World Cup break'], [607, 714, 2032, 'the Copa América break'], [609, 716, 2036, 'the Copa América break']] },
   MLS: { start: '2027-02-20', breaks: [[1213, 206]] }, // the winter break of the July-to-May seasons from 2027/28 (P: mid December to early February; the days E)
   'Liga MX': { start: '2026-07-18' },
-  'J1 League': { start: '2026-08-08', end: '2027-06-06', note: 'Assumed double round robin and start date.' }, // end P (research/11 4.7)
+  // the winter break from mid-December (E) to 13 February (P: 2027's restart, research 14 section 3.1); in 2030 the last
+  // round before the World Cup's release on 27 May (E: it fell on 1 June)
+  'J1 League': { start: '2026-08-08', end: '2027-06-06', note: 'Assumed double round robin and start date.', breaks: [[1214, 212], [213, 221, 2035, 'the World Cup break'], [527, 731, 2030, 'the World Cup break']] }, // end P (research/11 4.7)
   HNL: { start: '2026-08-01', end: '2027-05-23', legs: 4, breaks: [[1221, 122]] }, // end E
   Ekstraklasa: { start: '2026-07-25', end: '2027-05-22', breaks: [[1220, 130]] },
   Superliga: { start: '2026-07-25', end: '2027-05-30', breaks: [[1207, 212]] },
-  Allsvenskan: { start: '2027-04-03', end: '2027-11-07' }, // end E (2026: 4 Apr to 29 Nov with a World Cup break)
+  // the Euros and the 2030 World Cup: no round from the release Monday for about five weeks, to around the
+  // quarter-finals (research 14 section 3.2; 2026's back on 3 July, P)
+  Allsvenskan: { start: '2027-04-03', end: '2027-11-07', breaks: [[529, 630, 2028, 'the European Championship break'], [527, 630, 2030, 'the World Cup break'], [531, 702, 2032, 'the European Championship break'], [602, 704, 2036, 'the European Championship break']] }, // end E (2026: 4 Apr to 29 Nov with a World Cup break)
   'Süper Lig': { start: '2026-08-15', end: '2027-05-23' }, // end E
   'Russian Premier League': { start: '2026-07-25', end: '2027-05-29', breaks: [[1207, 226]] },
   'Austrian Bundesliga': { start: '2026-08-01', end: '2027-05-17', breaks: [[1213, 205]] },
   'Swiss Super League': { start: '2026-07-25', end: '2027-05-30', breaks: [[1220, 116]] },
-  Eliteserien: { start: '2027-03-13', end: '2027-11-28' }, // end E (2026: 14 Mar to 13 Dec with a World Cup break)
+  // the Euros and the 2030 World Cup: about six weeks off from the release, back around the semi-finals (research 14
+  // section 3.2; 2026's 29 May to 11 July, P)
+  Eliteserien: { start: '2027-03-13', end: '2027-11-28', breaks: [[529, 709, 2028, 'the European Championship break'], [527, 707, 2030, 'the World Cup break'], [531, 711, 2032, 'the European Championship break'], [602, 713, 2036, 'the European Championship break']] }, // end E (2026: 14 Mar to 13 Dec with a World Cup break)
   'Czech First League': { start: '2026-07-25', end: '2027-05-23', breaks: [[1220, 129]] }, // end E
-  'Saudi Pro League': { start: '2026-08-15', end: '2027-05-29' },
+  // the host's league stops for the Asian Cup of December 2027 (P, research 14 section 3.2; the days E, from the
+  // release to ten days after the final) and for the World Cup of January 2035
+  'Saudi Pro League': { start: '2026-08-15', end: '2027-05-29', breaks: [[1213, 1231, 2027, 'the Asian Cup break'], [101, 201, 2028, 'the Asian Cup break'], [101, 301, 2035, 'the World Cup break']] },
   'Super League Greece': { start: '2026-08-22', end: '2027-05-16', breaks: [[1221, 103]] }, // end E (the regular season ends 21 Mar, P)
   'Scottish Premiership': { start: '2026-08-01', end: '2027-05-16' }, // end E
 };
+// a World Cup in January and February 2035 stops the European leagues that play August to May, and the Russian one,
+// about 1 January to 25 February, as Qatar 2022 stopped them in November and December (E, research 14 section 3.2); a
+// league's second tier takes its top flight's breaks (tierMeta)
+for (const [lg, m] of Object.entries(LEAGUES)) if (Number(m.start.split('-')[1]) >= 7 && !['Liga MX', 'MLS', 'J1 League', 'Saudi Pro League'].includes(lg)) m.breaks = [...(m.breaks ?? []), [101, 225, 2035, 'the World Cup break']];
 /** International windows and the calendar's Saturdays: season.js (FIFA's dates, P). Winter breaks above are E,
  * except the Bundesliga, Russian, Swiss and Greek ones (research 2.5). */
 /** Why the coach's club has 10 days or more without a league match (null for a normal gap); a two-week gap with no
@@ -114,7 +132,8 @@ export const LEAGUES = {
 export function breakOf(c, from, to) {
   if (to - from < 10) return null;
   const hit = (on) => { for (let d = from + 1; d < to; d++) if (on(d)) return true; return false; };
-  const br = (LEAGUES[c.league]?.breaks ?? []).find((b) => hit((d) => SE.inRanges(d, [b])));
+  // a named stop (a tournament's) before the plain winter break it swallows (the Bundesliga's 2034/35)
+  const brs = (LEAGUES[c.league]?.breaks ?? []).filter((b) => hit((d) => SE.inRanges(d, [b]))), br = brs.find((b) => b[3]) ?? brs[0];
   return br ? br[3] ?? 'winter break' : hit((d) => SE.inWindow(d)) ? 'international break' : 'a round off';
 }
 /** Club strength for the other matches: the usual eleven's mean level against the league's, in units of the spread of
@@ -558,7 +577,10 @@ const pick = (o, ks) => Object.fromEntries(ks.filter((k) => o[k] != null).map((k
 /** A second tier's dates: the tier's own where read (P), else the top flight's (E); its breaks are the top flight's. */
 function tierMeta(D, lg) {
   const m = LEAGUES[lg] ?? {}, R = D.tiers?.[lg] ?? {}, T = T2.TIERS[lg];
-  return { start: R.start ?? T.start ?? m.start, end: R.end ?? T.end ?? m.end, breaks: m.breaks ?? [], legs: T.legs };
+  // a second tier stops for the January World Cup of 2035 four weeks from the release, not its top flight's eight (E:
+  // in 2022 the second tiers ranged from none to the whole tournament; a 46-round Championship cannot lose eight weeks)
+  const breaks = (m.breaks ?? []).map((b) => (b[2] === 2035 && b[0] === 101 && /World Cup/.test(b[3] ?? '') ? [101, 128, 2035, b[3]] : b));
+  return { start: R.start ?? T.start ?? m.start, end: R.end ?? T.end ?? m.end, breaks, legs: T.legs };
 }
 /** The pack's club strength for a country's cheap seasons: its top flight's scale, the second tier and the cup's
  * lower clubs on it (calibrated so, tools calib.mjs). */
@@ -1555,9 +1577,10 @@ function postMatchRolls(D, c, nf, minutes, rolled) {
     injure(D, c, id, ps, nf.day, draw(c, ps, rates, nf.day, 'ma'), `found at the post-match check after ${nf.home ? 'the home match with' : 'the match at'} ${nf.opp}`, causesOf(D, c, id, ps, nf.day, 'ma'));
   }
 }
-/** The men in the coach's matchday squad who cannot play: [{id, at}] with at a place label or 'bench'. */
+/** The men in the coach's matchday squad who cannot play: [{id, at}] with at a place label or 'bench', and away (his
+ * team) for a man with his country or ban for a suspended one. */
 export function unfit(D, c, t = c.team, players = c.players) {
-  const out = [], day = matchDay(c), no = (id) => outOn(players[id], day), tag = (id) => (players[id]?.inj ? {} : { away: players[id].duty.team });
+  const out = [], day = matchDay(c), f = nextFixture(c)?.f, no = (id) => outOn(players[id], day) || Boolean(banOf(players[id], f)), tag = (id) => (players[id]?.inj ? {} : away(players[id], day) ? { away: players[id].duty.team } : { ban: true });
   for (const l of labels(D, t.formation)) if (no(t.slots[l])) out.push({ id: t.slots[l], at: l, ...tag(t.slots[l]) });
   for (const id of t.bench) if (id && no(id)) out.push({ id, at: 'bench', ...tag(id) });
   return out;
@@ -1569,7 +1592,8 @@ const matchDay = (c) => nextFixture(c)?.day ?? c.day;
 export function fillGaps(D, c, t = c.team, players = c.players) {
   const gone = unfit(D, c, t, players);
   if (!gone.length) return [];
-  const day = matchDay(c), fitMen = squadOf(D, c).filter((p) => players[p.id] && !outOn(players[p.id], day)), bench = t.bench.map((id) => (id && !outOn(players[id], day) ? id : null)), swaps = [];
+  const day = matchDay(c), f = nextFixture(c)?.f, no = (id) => outOn(players[id], day) || Boolean(banOf(players[id], f));
+  const fitMen = squadOf(D, c).filter((p) => players[p.id] && !no(p.id)), bench = t.bench.map((id) => (id && !no(id) ? id : null)), swaps = [];
   for (const g of gone) if (g.at !== 'bench') delete t.slots[g.at];
   t.bench = [];
   fillSlots(D, t, fitMen);
@@ -1592,11 +1616,12 @@ export const injuryName = (k) => KINDS[k]?.name ?? k;
  * their own calendar's week, matches for the eleven they field; the same kinds and lay-offs), away with their
  * nations (the same squads the nations pick), and a man sent off against him banned for his club's next match. The
  * save keeps only who is out: c.abs = {d: the last day rolled, x: {club: [[id, from, until, k, w]]}}, out from day
- * from up to (not on) day until; k an injury kind (w 'tr' or 'ma'), 'nt' (w his team) or 'red'. Their men's load,
+ * from up to (not on) day until; k an injury kind (w 'tr' or 'ma'), 'nt' (w his team) or 'red' (suspended, w why:
+ * '' sent off, 'y<n>' his nth yellow, '2y', 'r'). Their men's load,
  * history and congestion are not followed, so their hazards carry ABS.inj instead (E: sized so their injured a club
  * on a match day match his men's in the same careers, careercheck); the minutes of the men who come on go to the
- * eleven (E). No red cards in the matches played from strength: research gives no rate a club, and the yellow cards
- * the engine shows in his matches alone cannot add up to a ban. */
+ * eleven (E). Their cards: the eleven each fields, at the rates his men get them (cards.js), each club's counts in
+ * c.abs.y = {club: {id: {counter: n}}} for the season (c.abs.yi). */
 // on: off only for careercheck's measure of what it moves; log: careercheck's list of every man out, when set
 export const ABS = { on: true, inj: 1.13, log: null };
 const NOHIST = { hist: [] };
@@ -1701,11 +1726,12 @@ export function othersTo(D, c, d) {
   for (const [x, rs] of Object.entries(A.x)) { const k = rs.filter((r) => r[2] > d - 21); if (k.length < rs.length) { if (k.length) A.x[x] = k; else delete A.x[x]; } }
 }
 /** A club's match on day d: the eleven it fields carries the match hazard for 90 minutes; an injury keeps a man out
- * from the next day. */
-function matchRoll(D, c, x, d) {
+ * from the next day. f: the fixture, whose cards that eleven gets from rates (cards given: the engine's instead). */
+function matchRoll(D, c, x, d, f = null, cards = null) {
   if (!trackSet(c).has(x)) return;
-  const xi = new Set(xiIds(D, fielded(D, c, x, d)).map(Number));
+  const t = fielded(D, c, x, d), xi = new Set(xiIds(D, t).map(Number));
   hurtSome(D, c, x, menOf(D, c, x).filter((y) => xi.has(y.id)), 'ma', `abm:${x}:${d}`, d, d + 1);
+  if (f) bookOthers(D, c, x, f, d, cards ?? rollCards(c, t, null, c.league, `cd:${x}:${d}`));
 }
 /** The team sheet a club's manager names on a day: its usual one, each man out replaced by the best fit of the men
  * there (team.js fillSlots: the picker of its usual eleven and of the coach's assistant, fillGaps), then the bench. */
@@ -1777,17 +1803,20 @@ function absCtx(D, c, at, ctx) {
     const r = score(h, a, f);
     at.d = null;
     const d = fday(S, f);
-    if (d != null) { matchRoll(D, c, h, d); matchRoll(D, c, a, d); }
+    if (d != null) { matchRoll(D, c, h, d, f); matchRoll(D, c, a, d, f); }
     return r;
   };
   ctx.extra = (h, a, f) => { at.d = fday(S, f); const r = extra(h, a, f); at.d = null; return r; };
   return ctx;
 }
-/** After his match: his opponent's men injured in it (the eleven it fielded, as in the other matches) and those sent
- * off, banned for its next match (E: one match, a second yellow's ban). */
-function oppAfter(D, c, nf, sent) {
+/** After his match: his opponent's men injured in it (the eleven it fielded, as in the other matches) and their cards
+ * (cards: the engine's, cardsOf, or 'rates' for a match from strength), booked under the competition's rules. Without cards, the men sent off
+ * (sent) are banned for its next match (one match, a second yellow's ban). */
+function oppAfter(D, c, nf, sent, cards) {
   if (!trackSet(c).has(nf.opp)) return;
+  if (cards === 'rates') return matchRoll(D, c, nf.opp, nf.day, nf.f);
   matchRoll(D, c, nf.opp, nf.day);
+  if (cards) return bookOthers(D, c, nf.opp, nf.f, nf.day, cards);
   const next = matchDays(c.season, nf.opp).find((y) => y > nf.day);
   if (next != null) for (const id of new Set(sent.map(Number))) absAdd(D, c, nf.opp, [id, nf.day + 1, next + 1, 'red', ''], nf.day);
 }
@@ -1801,6 +1830,102 @@ export function sentOff(meta, setup, side) {
     if (man?.id != null) out.push(Number(man.id));
   }
   return out;
+}
+// ---------- cards and suspensions (v1.1 row 15: cards.js; research/15-cards-and-suspensions.md) ----------
+/** careercheck: every ban as it is given, {club, comp, n, why} (his men under his club), when set. */
+export const CARDS = { log: null };
+/** The rules for a fixture of the coach's season: his league's, his division's (England's second tiers' cut-off). */
+const rulesFor = (c, f) => CD.rulesOf(c.season, f, c.league, c.div ?? 1);
+/** A club's league match number with fixture f: its league matches played, f counted. */
+const lgNo = (S, x, f) => S.fixtures.filter((g) => (g.s || g === f) && (g.h === x || g.a === x) && CD.compOf(g) === 'lg').length;
+/** The ban a man serves in a fixture's competition (the first that covers it), or null. */
+export const banOf = (ps, f) => (f && ps?.ban?.length ? ps.ban.find((b) => CD.covers(b.scope, CD.compOf(f))) ?? null : null);
+/** A ban in words: "3 matches left in the league and the FA Cup, for a straight red". */
+export const banText = (c, b) => `${plural(b.n, 'match', 'matches')} left in ${CD.compName(c.season, b.scope)}, for ${b.why === 'y' ? 'his yellow cards' : b.why === '2y' ? 'a second yellow' : 'a straight red'}`;
+/** Whether his next yellow in the next fixture's competition brings a ban. */
+export function oneFromBan(c, ps, f = nextFixture(c)?.f) {
+  if (!f || !ps || !c.season || banOf(ps, f)) return false;
+  const R = rulesFor(c, f);
+  return CD.yellowBan(R.y, (ps.bk?.[R.key] ?? 0) + 1, lgNo(c.season, c.club, f)) > 0;
+}
+/** The cards an eleven gets from rates (t: its sheet; minutes: id -> minutes, all 90 for the eleven when null;
+ * placeOf: id -> a place label, for the men who came on): {y, y2, r}. */
+function rollCards(c, t, minutes, league, key, placeOf = null) {
+  const out = { y: [], y2: [], r: [] }, place = { ...Object.fromEntries(Object.entries(t.slots).filter(([, id]) => id).map(([l, id]) => [id, l])), ...placeOf };
+  for (const [id, min] of minutes ? Object.entries(minutes) : Object.values(t.slots).filter(Boolean).map((id) => [id, 90])) {
+    const k = CD.cardOf(id, String(place[id] ?? 'CM'), min, league, (j) => dice(c, `${key}:${id}:${j}`));
+    if (k === 'y') out.y.push(Number(id));
+    else if (k === '2y') out.y2.push(Number(id));
+    else if (k === 'r') out.r.push(Number(id));
+  }
+  return out;
+}
+/** The cards of one side in an engine match (meta: its yellow and red card events), each man followed through the
+ * changes as sentOff does: {y: booked and not sent off for a second, y2: sent off for a second yellow, r: straight
+ * reds (a man booked first is in y too)}. */
+export function cardsOf(meta, setup, side) {
+  const Y = meta.kinds.indexOf('yellow card'), Rd = meta.kinds.indexOf('red card'), sub = meta.kinds.indexOf('substitution');
+  const manAt = (i, t) => {
+    let man = setup.players[i % 11];
+    for (const e of meta.events) { if (e[0] > t) break; if (e[1] === sub && e[2] === i && e[6] >= 100 && setup.bench[e[6] - 100]) man = setup.bench[e[6] - 100]; }
+    return man?.id != null ? Number(man.id) : null;
+  };
+  const yc = new Map(), y = new Set(), y2 = new Set(), r = new Set();
+  for (const e of meta.events ?? []) {
+    if ((e[1] !== Y && e[1] !== Rd) || Y < 0 || Math.floor(e[2] / 11) !== side) continue;
+    const id = manAt(e[2], e[0]);
+    if (id == null) continue;
+    if (e[1] === Y) { yc.set(id, (yc.get(id) ?? 0) + 1); y.add(id); }
+    else if ((yc.get(id) ?? 0) >= 2) { y2.add(id); y.delete(id); } else r.add(id);
+  }
+  return { y: [...y], y2: [...y2], r: [...r] };
+}
+/** The next fixtures of a club after day d that a ban's scope covers, by day. */
+const coveredAfter = (S, x, scope, d) => S.fixtures.filter((g) => !g.s && (g.h === x || g.a === x) && CD.covers(scope, CD.compOf(g)) && fday(S, g) > d).sort((a, b) => fday(S, a) - fday(S, b));
+/** One club's cards in a match (f, day d) on its men's books; a ban keeps the man out of the club's next covered
+ * matches already made (what is left of it lapses, E). */
+function bookOthers(D, c, x, f, d, cards) {
+  if (!trackSet(c).has(x) || !c.season) return;
+  const A = absOf(c), S = c.season;
+  if (A.yi !== c.idx || !A.y) Object.assign(A, { yi: c.idx, y: {} });
+  const R = rulesFor(c, f), Y = (A.y[x] ??= {});
+  let mno = null;
+  for (const [kind, ids] of [['y', cards.y], ['2y', cards.y2], ['r', cards.r]]) for (const id of ids ?? []) {
+    mno ??= lgNo(S, x, f);
+    const b = CD.book(R, (Y[id] ??= {}), kind, mno);
+    if (!b) continue;
+    CARDS.log?.push({ club: x, comp: R.comp, n: b.n, why: kind });
+    const w = kind === 'y' ? `y${b.count}` : kind;
+    for (const g of coveredAfter(S, x, b.scope, d).slice(0, b.n)) { const y = fday(S, g); absAdd(D, c, x, [Number(id), y, y + 1, 'red', w], d); }
+  }
+}
+const ORD = ['', 'first', 'second', 'third', 'fourth', 'fifth', 'sixth', 'seventh', 'eighth', 'ninth', 'tenth', 'eleventh', 'twelfth', 'thirteenth', 'fourteenth', 'fifteenth', 'sixteenth', 'seventeenth', 'eighteenth', 'nineteenth', 'twentieth'];
+const ordw = (n) => ORD[n] ?? ordinal(n);
+/** "Saturday's match at Wolves" (within a week) or "the match at Wolves on Sat 14 Mar". */
+function matchWords(c, f, from) {
+  const d = fday(c.season, f), home = f.h === c.club, opp = home ? f.a : f.h;
+  return d - from <= 6 ? `${weekday(d)}'s match ${home ? 'with' : 'at'} ${opp}` : `the match ${home ? 'with' : 'at'} ${opp} on ${dateText(d)}`;
+}
+/** His men's cards in his match nf: first the bans it served, then this match's cards on their books, each ban in the
+ * news with the match it costs. */
+function hisCards(D, c, nf, cards) {
+  for (const ps of Object.values(c.players)) { const b = banOf(ps, nf.f); if (b && --b.n <= 0) ps.ban.splice(ps.ban.indexOf(b), 1); }
+  if (!cards) return;
+  const S = c.season, R = rulesFor(c, nf.f);
+  let mno = null;
+  for (const [kind, ids] of [['y', cards.y], ['2y', cards.y2], ['r', cards.r]]) for (const id of ids ?? []) {
+    const ps = c.players[id];
+    if (!ps) continue;
+    mno ??= lgNo(S, c.club, nf.f);
+    const b = CD.book(R, (ps.bk ??= {}), kind, mno);
+    if (!b) continue;
+    (ps.ban ??= []).push({ n: b.n, scope: b.scope, why: kind, from: nf.day });
+    CARDS.log?.push({ club: c.club, comp: R.comp, n: b.n, why: kind, id: Number(id) });
+    const p = who(D, id), next = coveredAfter(S, c.club, b.scope, nf.day), where = CD.compName(S, b.scope);
+    const miss = next.length ? `${b.n > 1 ? `the next ${b.n} matches in ${where}, the first ` : ''}${matchWords(c, next[0], nf.day)}` : `his next ${b.n > 1 ? `${b.n} matches` : 'match'} in ${where}`;
+    const head = kind === 'y' ? `${p.name}'s ${ordw(b.count)} yellow card in ${CD.compName(S, R.comp)} this season` : kind === '2y' ? `${p.name} was sent off for a second yellow card` : `${p.name} was sent off`;
+    event(c, `${head}: he misses ${miss}.`, `${kind === 'y' ? `The rules of ${CD.compName(S, R.comp)} ban a man at this count.` : `A ${kind === '2y' ? 'second yellow' : 'straight red'} card's ban: ${plural(b.n, 'match', 'matches')}.`} The team sheet marks him, and your assistant fills his place if you leave him in.`, nf.day);
+  }
 }
 /** A club's men out on a day, the eleven's first, best first: [{id, k, w, until, xi}]. */
 export function missingOf(D, c, x, d) {
@@ -1826,7 +1951,7 @@ function absNews(D, c, x, r, day) {
   if (!xi.sort((a, b) => levelOf(D, c, b) - levelOf(D, c, a)).slice(0, 3).includes(r[0])) return;
   const p = who(D, r[0]), K = KINDS[r[3]];
   const text = r[3] === 'nt' ? `${x} will be without ${p.name} against you: he is away with ${r[4]}.`
-    : r[3] === 'red' ? `${p.name} is banned for ${x}'s match with you: he was sent off.`
+    : r[3] === 'red' ? `${p.name} is banned for ${x}'s match with you: ${/^y/.test(r[4]) ? `his ${ordw(Number(r[4].slice(1)))} yellow card` : r[4] === '2y' ? 'sent off for a second yellow' : 'he was sent off'}.`
     : `${x} lose ${p.name} for your match: ${/^[aeiou]/.test(K.name) ? 'an' : 'a'} ${K.name}, out ${backIn(r[2] - r[1])}.`;
   event(c, text, 'He is one of the three best men in their usual eleven. Their manager picks the best eleven from the men he has.', day);
 }
@@ -1981,15 +2106,16 @@ const ownStrength = (D, c, t = c.team) => (xiNow(D, c, t) - c.season.lv[0]) / c.
  * club strength, the table, and what changed in words. Applying the same match twice does nothing. */
 /** injured: the eleven's injuries rolled before kick-off that happened (injuryPlan); rolled: the men whose time those
  * dice covered. Everyone else who played gets his dice after the match on his minutes. sent: his opponent's men sent
- * off (sentOff), banned for their club's next match. */
-export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts = null, injured = [], rolled = [], team = null, sent = [] }) {
+ * off (sentOff), banned for their club's next match. cards: his men's cards, ocards: his opponent's ({y, y2, r},
+ * cardsOf or rates), each booked under the competition's rules (v1.1 row 15); without ocards, sent as before. */
+export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts = null, injured = [], rolled = [], team = null, sent = [], cards = null, ocards = null }) {
   const nf = nextFixture(c);
   if (!nf || c.phase !== 'matchday' || nf.f.s) return false;
   const S = c.season, ctx = ctxOf(D, c);
   // the other matches before kick-off first, so the table and the draw stand as they would
   SE.settle(S, c.club, ctx, nf.day * 24 + nf.hour);
   const before = teamFam(D, c), sharp = sharpNow(c), live = weights(c.team).map((w) => w > 0);
-  const fit = new Set(Object.entries(c.players).filter(([, ps]) => !outOn(ps, nf.day)).map(([id]) => id)); // who could play: for trust
+  const fit = new Set(Object.entries(c.players).filter(([, ps]) => !outOn(ps, nf.day) && !banOf(ps, nf.f)).map(([id]) => id)); // who could play: for trust
   const minutes = { ...min0 };
   nf.f.s = score;
   // a tie level after its last 90 minutes: extra time from club strength (cup.js, E), then a shootout from the men on
@@ -2034,7 +2160,7 @@ export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts =
     if (ps && !ps.inj) injure(D, c, x.id, ps, nf.day, x, `${x.off === false ? `hurt in the ${ordinal(x.min)} minute and played on, no changes left,` : `went off in the ${ordinal(x.min)} minute`} ${nf.home ? 'at home to' : 'away at'} ${nf.opp}`, x.causes ?? []);
   }
   postMatchRolls(D, c, nf, minutes, new Set(rolled.map(Number)));
-  oppAfter(D, c, nf, sent);
+  oppAfter(D, c, nf, sent, ocards);
   c.settle += 0.22 * (planFam(D, c) - c.settle);
   c.now = t;
   c.live = null;
@@ -2054,6 +2180,7 @@ export function applyMatch(D, c, { score, minutes: min0 = {}, goals = {}, acts =
     const p = who(D, id);
     event(c, `${p.name} makes his league debut, at ${ageOf(c, p) ?? 'an age the records do not give'}.`, `${Math.round(minutes[id])} minutes ${nf.home ? 'at home to' : 'away at'} ${nf.opp}.${p.made && p.club === c.club ? ' He came up from your academy.' : ''}`);
   }
+  hisCards(D, c, nf, cards);
   gradeEvents(D, c, before, () => 'Match minutes teach it too: a principle is live for about a tenth of a match.');
   sharpEvents(D, c, sharp);
   const next = nextFixture(c);
@@ -2143,8 +2270,8 @@ export function simMatch(D, c) {
   if (!nf || c.phase !== 'matchday') return false;
   // the assistant fills in for the injured on this match's sheet only, and says so; the coach's own sheet stays
   const t = structuredClone(c.team), swaps = fillGaps(D, c, t);
-  const gone = unfit(D, c), away = gone.some((g) => g.away), hurt = gone.some((g) => !g.away);
-  if (swaps.length) event(c, `Your assistant filled in for the ${hurt && away ? 'injured and the men away with their countries' : away ? 'men away with their countries' : 'injured'}: ${swapText(D, swaps)}.`, 'For this match only: your own team sheet is as you left it.');
+  const gone = unfit(D, c), who3 = [gone.some((g) => !g.away && !g.ban) && 'injured', gone.some((g) => g.away) && 'men away with their countries', gone.some((g) => g.ban) && 'suspended'].filter(Boolean);
+  if (swaps.length) event(c, `Your assistant filled in for the ${who3.length > 1 ? `${who3.slice(0, -1).join(', ')} and the ${who3.at(-1)}` : who3[0] ?? 'injured'}: ${swapText(D, swaps)}.`, 'For this match only: your own team sheet is as you left it.');
   // a European match on the European scale (EU)
   // a continental match on the cups' scale: his eleven now with his league's offset (ccFor ccSide), the opponent's from the plan
   const U = nf.cc ? c.season.cc?.find((x) => x.key === nf.cc) : null, kk = U ? ccK(c, nf, c.club) : 1;
@@ -2163,7 +2290,9 @@ export function simMatch(D, c) {
   const gm = eu || U ? K.GOALS.europe : K.GOALS.league, edge = U ? U.edge : eu ? EU.edge : 0.1;
   const score = nf.home ? scoreOf(c, me1, o1, nf.neutral, edge, gm) : scoreOf(c, o1, me1, nf.neutral, edge, gm);
   const goals = quickScorers(D, c, placeOf, minutes, score[nf.home ? 0 : 1], `scorer:${c.club}:${c.idx}:${nf.day}`);
-  return applyMatch(D, c, { score, minutes, goals, injured: inj, rolled: xi, team: t });
+  // the cards from rates (cards.js): his men on their minutes and places, the opponent's eleven as fielded (oppAfter)
+  const cards = rollCards(c, t, minutes, c.league, `cdm:${c.club}:${nf.day}`, Object.fromEntries(Object.entries(placeOf).map(([id, l]) => [id, typeof l === 'number' ? L[l] : l])));
+  return applyMatch(D, c, { score, minutes, goals, injured: inj, rolled: xi, team: t, cards, ocards: 'rates' });
 }
 /** A place's scoring: a man's goals a 90 there and the place's usual finishing (P: the Premier League's 2026/27 rounds
  * 1-11 from FPL, our men by their usual place, 306 goals; E: AM and wide midfielders counted as wide men). */
@@ -3817,6 +3946,9 @@ export function nextSeason(D, c) {
     Object.assign(ps, { conf: r3(ps.conf / 2), mh: [], drop: null });
     if (ps.duty && ps.duty.back <= c.day) delete ps.duty; // back over the summer
     delete ps.lag;
+    // the yellows go at the season's end; the bans still to serve carry, but a cup's for yellows (England's repealed, E elsewhere)
+    ps.bk = {};
+    if (ps.ban) ps.ban = ps.ban.filter((b) => !(b.scope === 'cup' && b.why === 'y'));
   }
   summerIntl(D, c, ended, began);
   Object.assign(c, { phase: 'plan', live: null, rest: [] });
@@ -4032,8 +4164,8 @@ function argOld(S) {
     : 'The Apertura in two zones of 15, the top eight of each into a knockout; the Clausura one table of all 30, the top 16 into a knockout.');
 }
 /** Saves this version can open: its own, and versions 1 (stage 0), 2 (stage 1), 3 (stage 2), 4 (stage 3a), 5
- * (stage 3b), 6 (stage 3c) and 7 (v1.1 row 9), which it brings up to date. */
-export const canLoad = (raw) => Boolean(raw && [1, 2, 3, 4, 5, 6, 7, SCHEMA].includes(raw.v) && raw.season);
+ * (stage 3b), 6 (stage 3c), 7 (v1.1 row 9) and 8 (v1.1 row 13), which it brings up to date. */
+export const canLoad = (raw) => Boolean(raw && [1, 2, 3, 4, 5, 6, 7, 8, SCHEMA].includes(raw.v) && raw.season);
 /** A saved career, checked: an unknown schema or a club the pack no longer has opens nothing. A version 1 save gets
  * the stage 1 fields: no injuries, no history, the loads of a man in his usual week. A version 2 save gets stage 2:
  * normal confidence, trust .5, no promises, and a board whose aim is set now, with its form from this season's results
@@ -4094,7 +4226,9 @@ export function load(D, raw) {
     raw.season.div ??= 1;
   }
   // v1.1 row 13: nobody at the other clubs out yet; their days are rolled from the day it opens
-  if (raw.v === 7) Object.assign(raw, { v: SCHEMA, abs: raw.abs ?? { d: null, x: {} } });
+  if (raw.v === 7) Object.assign(raw, { v: 8, abs: raw.abs ?? { d: null, x: {} } });
+  // v1.1 row 15: no yellows counted and nobody banned yet; the counts start with the next match
+  if (raw.v === 8) raw.v = SCHEMA;
   argOld(raw.season);
   register(D, raw);
   // a man the pack no longer has leaves the squad and the team sheet

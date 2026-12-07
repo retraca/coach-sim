@@ -39,15 +39,15 @@ const CAREER = [
   "Other clubs may offer you a job at a season's end or after a sacking. Take one and you move there with your record.",
 ];
 
-// what this version holds, and what it does not yet (the release notes in STATE.md, v1)
+// what this version holds, and what it does not yet (the release notes in STATE.md, v1.1)
 const VERSION = [
   "13,354 real players at 458 clubs in 26 leagues, from this season's squads. Premier League players have match data; elsewhere a man's level comes from his market value and his abilities are estimated.",
   'Matches in 2D and 3D, with a TV and a tactical camera.',
   'Eight team plans, the whiteboard phase by phase, a job for any one man, Plan B, shouts and substitutions.',
-  "Careers in each league's real format, with its domestic cup where it has one: training weeks, fitness, injuries, the board, contracts, the academy, transfers, loans and job offers.",
+  "Careers in each league's real format, with its domestic cup where it has one: training weeks, fitness, injuries, suspensions under each league's card rules, the board, contracts, the academy, transfers, loans and job offers.",
   "The Champions League, Europa League and Conference League: this season on their real draw and nights, then places from your league's final table (no qualifying rounds yet: a place goes straight to the league phase). Russian clubs are banned, as they are now.",
   "Outside Europe: the Copa Libertadores and Copa Sudamericana (the Libertadores' third-stage losers and group 3rds drop into the Sudamericana), the CONCACAF Champions Cup and the Leagues Cup (MLS and Liga MX pause for it), and the AFC Champions League Elite and Two. The first season plays the real field, draws and nights; later seasons take your league's places from its final table. Your matches play like any other; prize money comes to the next transfer window.",
-  'International breaks on the real FIFA dates: nations call up your men by their level; they miss training, and any of your matches played meanwhile, and can come back jet-lagged or hurt. From 2027 to 2036 the World Cups, the Euros, the Copa América, the Africa Cup of Nations, the Asian Cup and the Gold Cup take some of them for weeks.',
+  'International breaks on the real FIFA dates: nations call up your men by their level; they miss training, and any of your matches played meanwhile, and can come back jet-lagged or hurt. From 2027 to 2036 the World Cups, the Euros, the Copa América, the Africa Cup of Nations, the Asian Cup and the Gold Cup take some of them for weeks, and the leagues that pause for one pause in the game too.',
   "Second tiers: each league's real 2026/27 second tier, 436 clubs in 25 countries with their squads from Wikipedia (12 clubs whose squad could not be read have made-up men). Every season clubs go up and down in every country by its league's rules, play-offs included; MLS and Liga MX have none, as in reality. Go down and the board may keep you for the climb back, on a second tier's money, while clubs above come for your best men.",
   'Not yet: offers from second-tier clubs and starting a career at one, coaching a national team, the Intercontinental Cup, and Europe for the Swedish and Norwegian leagues (their seasons run January to December).',
 ];
@@ -66,7 +66,7 @@ export function openGuide({ first = false } = {}) {
       el('h3', {}, 'Career: one club, season after season'),
       el('ul', {}, CAREER.map((t) => el('li', {}, t))),
       el('p.hint', {}, 'Open this again from the ? at the top of the page.'),
-      el('details.whatsin', {}, el('summary', {}, "What's in version 1"), el('ul', {}, VERSION.map((t) => el('li', {}, t)))),
+      el('details.whatsin', {}, el('summary', {}, "What's in version 1.1"), el('ul', {}, VERSION.map((t) => el('li', {}, t)))),
       el('div.end', {}, el('button.go', { type: 'button', onclick: () => dlg.close() }, first ? 'Start' : 'Close'))));
   dlg.addEventListener('click', (e) => { if (e.target === dlg) dlg.close(); }); // a tap on the shade around it
   dlg.addEventListener('close', () => {

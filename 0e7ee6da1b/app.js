@@ -144,14 +144,19 @@ const SPOT_BY = {
   '4-1-4-1': { RCM: [66, 56], LCM: [34, 56] }, '3-4-3': { RCB: [74, 21], LCB: [26, 21], RW: [74, 73], LW: [26, 73] }, '3-5-2': { RCB: [74, 21], LCB: [26, 21], DM: [50, 46], RCM: [70, 61], LCM: [30, 61] },
 };
 const LINES = '<svg class="lines" viewBox="0 0 68 84" preserveAspectRatio="none" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width=".35"><rect x="1" y="1" width="66" height="82"/><path d="M1 42H67"/><circle cx="34" cy="42" r="8.5"/><rect x="14" y="68" width="40" height="15"/><rect x="25" y="78" width="18" height="5"/><rect x="14" y="1" width="40" height="15"/><rect x="25" y="1" width="18" height="5"/></g></svg>';
-/** Why one of his men cannot play on a day: ['Injured' or 'Away', the details], or null. */
+/** Why one of his men cannot play on a day: ['Injured', 'Away' or 'Suspended', the details], or null (a ban is read
+ * for the next match). */
 function outWords(c, id, day) {
   const ps = c?.players[id];
   if (!ps) return null;
   if (ps.inj && day < ps.inj.until) return ['Injured', `${C.injuryName(ps.inj.k)}, back in ${ps.inj.back}`];
   if (C.away(ps, day)) { const t = C.dutyText(ps, c.day); return ['Away', t ? t.replace(/^Away with /, 'with ').replace(/^Called/, 'called') : 'with his country']; }
+  const b = C.banOf(ps, C.nextFixture(c)?.f);
+  if (b) return ['Suspended', C.banText(c, b)];
   return null;
 }
+/** A yellow card's mark for a man one yellow from a ban in the next match's competition. */
+const ycMark = (c, id) => C.oneFromBan(c, c.players[id]) && h('i.yc', { title: 'One yellow card from a ban', 'aria-label': 'One yellow card from a ban' });
 /** The day the Team page is for: the next match's, else today. */
 const kickDay = (c) => C.nextFixture(c)?.day ?? c.day;
 /** `note(p)` (a career) swaps the level under a man for [text, class], his freshness at kick-off. */
@@ -167,7 +172,7 @@ function board(team, { side = 'home', onslot, sel, note } = {}) {
       'aria-label': p ? `${l}: ${p.name}` : `${l}: empty`,
     }, h('span.disc', {}, p ? String(p.shirt || l) : l), h('span.tape', {}, p ? last(p.name) : 'Pick'),
     // a career's freshness keeps its own color beside a position warning
-    p && h(`span.sub${f < 0.85 ? `.${fitName(f)}` : ''}`, {}, `${l} `, n ? h(`span.${n[1]}`, {}, n[0]) : lvText(p), f < 0.85 && h(`i.fit.${fitName(f)}`, { title: 'Not a usual position' }, f >= 0.6 ? ' off role' : ' out of position'))));
+    p && h(`span.sub${f < 0.85 ? `.${fitName(f)}` : ''}`, {}, `${l} `, n ? [h(`span.${n[1]}`, {}, n[0]), n[2]] : lvText(p), f < 0.85 && h(`i.fit.${fitName(f)}`, { title: 'Not a usual position' }, f >= 0.6 ? ' off role' : ' out of position'))));
   }
   new ResizeObserver(() => fitTapes(b)).observe(b);
   return b;
@@ -209,17 +214,17 @@ function viewTeam() {
   const saved = c ? [] : store.get('teams', []), pool = c ? C.squadOf(D, c) : D.players;
   // a career's board and bench show each man's freshness at kick-off, after the week's training
   // a man who cannot play shows why instead (injured, or away with his country on the day)
-  const fresh = c && C.forecast(D, c).fresh, kd = c && kickDay(c), note = c && ((p) => { const o = outWords(c, p.id, kd); if (o) return [o[0], 'band-rest']; const s = C.freshShown(fresh[p.id] ?? 1); return [`${s.pct}%`, `band-${s.band}`]; });
+  const fresh = c && C.forecast(D, c).fresh, kd = c && kickDay(c), note = c && ((p) => { const o = outWords(c, p.id, kd); if (o) return [o[0], 'band-rest']; const s = C.freshShown(fresh[p.id] ?? 1); return [`${s.pct}%`, `band-${s.band}`, ycMark(c, p.id)]; });
   const bench = h('div.bench', {}, h('h3', {}, 'Bench'), h('div.benchrow', {}, T.BENCH_JOBS.map(([, name], k) => {
     const p = D.byId.get(t.bench[k]), s = `b${k}`, n = p && note && note(p);
-    return h(`button.man${p ? '' : '.empty'}${S.sel === s ? '.sel' : ''}`, { onclick: () => selectSlot(s) }, h('b', {}, p ? last(p.name) : name), h('small', {}, p ? (n ? [`${name} `, h(`span.${n[1]}`, {}, n[0])] : `${name} ${lvText(p, p.level)}`) : 'Pick'));
+    return h(`button.man${p ? '' : '.empty'}${S.sel === s ? '.sel' : ''}`, { onclick: () => selectSlot(s) }, h('b', {}, p ? last(p.name) : name), h('small', {}, p ? (n ? [`${name} `, h(`span.${n[1]}`, {}, n[0]), n[2]] : `${name} ${lvText(p, p.level)}`) : 'Pick'));
   })));
   const left = h('section.side', { 'aria-label': 'Your team' },
     h('div.bar', {},
       c ? h('h2.clubname', {}, t.name) : h('input.name', { value: t.name, maxLength: 30, 'aria-label': 'Team name', oninput: (e) => { t.name = e.target.value; keep(); } }),
       select(T.FORMATIONS.map((f) => [f, f]), t.formation, (f) => { T.reshape(D, t, f); S.sel = null; keep(); render(); }, { 'aria-label': 'Formation' }),
       h('span.level', { title: 'Mean level of your eleven' }, 'Level ', h('b', {}, lv(xiLv(t))))),
-    c && h('p.hint.fresh', {}, `Under each man: how fresh he will be at kick-off${c.phase === 'plan' ? ' after this week\'s training' : ''}, or Injured or Away if he cannot play.`),
+    c && h('p.hint.fresh', {}, `Under each man: how fresh he will be at kick-off${c.phase === 'plan' ? ' after this week\'s training' : ''}, or Injured, Away or Suspended if he cannot play; a small yellow card marks a man one booking from a ban.`),
     h('div.boardrow', {}, board(t, { onslot: selectSlot, sel: S.sel, note }), bench),
     h('div.bar.wrap', {},
       !c && select([['', 'Start from a club'], ...clubGroups()], '', (v) => { S.team = T.fromClub(D, v); S.sel = null; keep(); render(); }, { 'aria-label': 'Start from a club' }),
@@ -342,7 +347,7 @@ function drawRows() {
     const inTeam = taken.has(p.id);
     const s = c && C.freshShown(fresh[p.id] ?? 1), age = c && C.ageText(c, p), ps = c?.players[p.id], o = c && outWords(c, p.id, kd);
     return h(`button.row${inTeam ? '.taken' : ''}${c ? '.career' : ''}`, { onclick: () => choose(p) },
-      h('span.who', {}, h('b', {}, p.name), h('small', {}, c ? [age ? `${age}, ` : '', ...(o ? [h('span.band-rest', {}, o[0]), `: ${o[1]}`] : [h(`span.band-${s.band}`, {}, `${s.pct}%`), ` fresh, ${C.SHARP[C.sharpIdx(ps?.sharp ?? 0.8)]}`])] : `${p.club}${p.age ? `, ${p.age}` : ''}`)),
+      h('span.who', {}, h('b', {}, p.name), h('small', {}, c ? [age ? `${age}, ` : '', ...(o ? [h('span.band-rest', {}, o[0]), `: ${o[1]}`] : [h(`span.band-${s.band}`, {}, `${s.pct}%`), ` fresh, ${C.SHARP[C.sharpIdx(ps?.sharp ?? 0.8)]}`, C.oneFromBan(c, ps) ? ', one yellow from a ban' : ''])] : `${p.club}${p.age ? `, ${p.age}` : ''}`)),
       h('span.pos', {}, Object.entries(p.pos).sort((a, b) => b[1] - a[1]).slice(0, 2).map(([k]) => k).join(' ')),
       lab && h(`span.fit.${fitName(f)}`, {}, f >= 0.85 ? 'Natural' : f >= 0.6 ? 'Can do' : 'Wrong role'),
       h('span.lv', {}, ai >= 0 ? String(Math.round(p.a[ai] * 100)) : lvText(p, p.level)));
@@ -759,10 +764,11 @@ function warmNow() {
   }
 }
 
-/** Kick-off with an injured man in the matchday squad: say who, and let the coach fill the gaps or pick himself. */
+/** Kick-off with an injured, away or suspended man in the matchday squad: say who, and let the coach fill the gaps
+ * or pick himself. */
 function injuredDialog(c) {
   const gone = C.unfit(D, c), close = () => ov.remove();
-  const list = h('p', {}, `${gone.map((g) => `${D.byId.get(g.id).name} (${g.at === 'bench' ? 'bench' : g.at}): ${g.away ? `away with ${g.away}` : C.injuryName(c.players[g.id].inj.k)}`).join('; ')}.`);
+  const list = h('p', {}, `${gone.map((g) => `${D.byId.get(g.id).name} (${g.at === 'bench' ? 'bench' : g.at}): ${g.away ? `away with ${g.away}` : g.ban ? `suspended, ${C.banText(c, C.banOf(c.players[g.id], C.nextFixture(c)?.f))}` : C.injuryName(c.players[g.id].inj.k)}`).join('; ')}.`);
   const bar = h('div.bar.wrap', {},
     h('button.go', { onclick: () => {
       const swaps = C.fillGaps(D, c);
@@ -773,7 +779,7 @@ function injuredDialog(c) {
     } }, 'Fill the gaps with fit men'),
     h('button', { onclick: () => { close(); go('team'); } }, 'Pick the team myself'),
     h('button', { onclick: close }, 'Cancel'));
-  const title = h('h2', {}, `${gone.length > 1 ? `${gone.length} men are` : 'A man is'} ${gone.every((g) => g.away) ? 'away' : gone.some((g) => g.away) ? 'injured or away' : 'injured'} and cannot play`);
+  const title = h('h2', {}, `${gone.length > 1 ? `${gone.length} men are` : 'A man is'} ${[...new Set(gone.map((g) => (g.away ? 'away' : g.ban ? 'suspended' : 'injured')))].join(' or ')} and cannot play`);
   const ov = h('div.overlay', { role: 'dialog', 'aria-label': 'Men who cannot play' }, h('div.sheet', {}, title, list, bar));
   document.body.append(ov);
 }
@@ -1144,6 +1150,7 @@ function condCard(c, p, alone = true) {
     growthCard(c, p, alone),
     ps.inj && h('p.notice', {}, `Injured: ${C.injuryName(ps.inj.k)}, out ${ps.inj.back} from ${C.dateText(ps.inj.day)}.${f?.players[p.id]?.inj ? '' : ' Fit again by match day.'}`),
     C.dutyText(ps, c.day) && h('p.notice', {}, `${C.dutyText(ps, c.day)}.${nf && C.away(ps, nf.day) ? ' He misses the next match.' : ''}`),
+    ps.ban?.length > 0 && h('p.notice', {}, `Suspended: ${ps.ban.map((b) => C.banText(c, b)).join('; ')}.${nf && C.banOf(ps, nf.f) ? ' He misses the next match.' : ''}`),
     C.lagDays(ps, c.day) > 0 && h('p', {}, `Jet lag from his flight back: about ${plural(C.lagDays(ps, c.day), 'day')} until his body clock catches up, a little off his legs until then.`),
     risk && h('p', {}, 'Injury risk at kick-off: ', h(`b.band-${RISK[risk.band]}`, {}, risk.band), risk.causes.length ? ` (${risk.causes.join('; ')})` : '', '.'),
     past.length > 0 && h('p', {}, `Earlier injuries with you: ${past.map((x) => `${C.injuryName(x.k)} ${C.dateText(x.day).replace(/^\w+ /, '')}, ${plural(x.days, 'day')} out`).join('; ')}.`),
@@ -1251,7 +1258,7 @@ function settle() {
   S.counted = true;
   const top = c.inbox[0], { minutes, goals, acts } = C.minutesFrom(m.meta, m.base[0], m.mine);
   const sc = m.scoreAt(Infinity);
-  C.applyMatch(D, c, { score: nf.neutral && !nf.home ? [sc[1], sc[0]] : sc, minutes, goals, acts, injured: m.extraOut?.happened ?? [], rolled: c.live.rolled ?? [], sent: C.sentOff(m.meta, m.base[1], 1 - m.mine) });
+  C.applyMatch(D, c, { score: nf.neutral && !nf.home ? [sc[1], sc[0]] : sc, minutes, goals, acts, injured: m.extraOut?.happened ?? [], rolled: c.live.rolled ?? [], sent: C.sentOff(m.meta, m.base[1], 1 - m.mine), cards: C.cardsOf(m.meta, m.base[0], m.mine), ocards: C.cardsOf(m.meta, m.base[1], 1 - m.mine) });
   S.after = [];
   for (const e of c.inbox) { if (e === top) break; S.after.push(e); }
   saveCareer();
@@ -1553,6 +1560,7 @@ function squadList(c) {
       h('button.link.sname', { 'aria-expanded': String(open), onclick: () => { S.open = open ? null : p.id; render(); } }, h('b', {}, p.name), h('small', {}, [m, r].filter(Boolean).join(', '))),
       ps.inj ? h('span.scond', {}, h('b.band-rest', {}, 'Injured'), `: ${C.injuryName(ps.inj.k)}, back in ${ps.inj.back}`)
         : C.away(ps, c.day) ? h('span.scond', {}, h('b.band-rest', {}, 'Away'), `: ${C.dutyText(ps, c.day).replace(/^Away with /, 'with ')}`)
+        : C.banOf(ps, C.nextFixture(c)?.f) ? h('span.scond', {}, h('b.band-rest', {}, 'Suspended'), `: ${C.banText(c, C.banOf(ps, C.nextFixture(c)?.f))}`)
         : h('span.scond', {}, h(`b.band-${now.band}`, {}, `${now.pct}%`), ko.pct !== now.pct && [' to ', h(`b.band-${ko.band}`, {}, `${ko.pct}%`)], `, ${C.SHARP[C.sharpIdx(ps.sharp)]}`, ps.fit < 0.99 ? `, fitness ${C.fitWord(ps.fit)}` : '', C.lagDays(ps, c.day) ? `, jet lag (${plural(C.lagDays(ps, c.day), 'day')})` : '', `, your game ${gameGrade(c, ps)}`, risk(p.id), mood(c, p.id), C.dutyText(ps, c.day) ? `; ${C.dutyText(ps, c.day).replace(/^Called/, 'called')}` : ''),
       plan && !ps.inj && !awayWeek(ps) && h(`button.rest${rest.has(p.id) ? '.on' : ''}`, { 'aria-pressed': String(rest.has(p.id)), onclick: () => { c.rest = rest.has(p.id) ? c.rest.filter((id) => Number(id) !== p.id) : [...c.rest, p.id]; saveCareer(); render(); } }, rest.has(p.id) ? 'Resting' : 'Rest'),
       open && condCard(c, p));

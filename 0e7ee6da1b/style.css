@@ -347,6 +347,8 @@ dialog.guide::backdrop { background: rgba(18, 49, 42, .72); }
 .band-ready { color: var(--marker); }
 .band-monitor { color: var(--warn); }
 .band-rest { color: var(--red); }
+/* one yellow card from a ban (v1.1 row 15): a small card beside his freshness */
+.yc { display: inline-block; width: .5em; height: .7em; margin-left: .3em; background: #f2c200; border-radius: 1px; vertical-align: -.05em; }
 .magnet .sub .band-ready { color: var(--marker); }
 .magnet .sub .band-monitor { color: var(--warn); }
 .magnet .sub .band-rest { color: var(--red); }

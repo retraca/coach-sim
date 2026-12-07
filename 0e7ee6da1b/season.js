@@ -53,7 +53,10 @@ const TABLE = new Set(['rr', 'split', 'groups', 'div']);
  * the league keeps off (within two days of a cup match, E). rest: Saturdays a league with weeks to spare leaves free,
  * spread through the season (E). night(day): a day only a midweek round keeps off (a European night, P: the leagues keep
  * UEFA's weeks free of midweek rounds). */
-export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null, windows = true, rest = 0, night = () => false } = {}) {
+/** No league or play-off match on 24 or 25 December (E: the game's leagues keep both days free; a round that would
+ * fall on one moves a week on, a Boxing Day round left for later). */
+const xmas = (day) => { const p = parts(day); return p.m === 12 && (p.d === 24 || p.d === 25); };
+export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null, windows = true, rest = 0, night = () => false, dense = false } = {}) {
   let sat = dayOf(y, m, d);
   const blocked = (day) => (windows !== false && inWindow(day, windows === 'partial')) || inRanges(day, breaks);
   // later seasons open on the nearest Saturday, before a window rather than after it: weekdays drift a day a year,
@@ -61,19 +64,26 @@ export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null,
   sat += ((6 - parts(sat).w + 3) % 7) - 3;
   while (blocked(sat)) sat -= 7;
   const M = mids ?? Math.round((R * 5) / 38), mid = new Map();
-  for (let i = 0; i < M; i++) mid.set(Math.round(R * (0.3 + (0.6 * (i + 0.5)) / M)), i);
+  // midweek rounds from 30% to 90% of the season; a squeezed one (dense) from 15% to 95%, as a 46-round second tier
+  // plays them from late September (E: the Championship's first around round 9)
+  const [a0, w0] = dense ? [0.15, 0.8] : [0.3, 0.6];
+  for (let i = 0; i < M; i++) mid.set(Math.round(R * (a0 + (w0 * (i + 0.5)) / M)), i);
   const off = new Set(Array.from({ length: rest }, (_, k) => Math.round((R * (k + 0.5)) / rest)));
   const out = [];
   for (let r = 0; r < R; r++) {
-    if (mid.has(r) && r > 0 && out[r - 1].hour === 15) {
-      // only between two league Saturdays, never just before an international window or a break, nor near a cup match
+    if (mid.has(r) && r > 0 && (out[r - 1].hour === 15 || dense)) {
+      // only between two league Saturdays, never just before an international window or a break, nor near a cup match;
+      // one that cannot be played moves to the next round (dense: to the next round without one, so none is lost, as a
+      // late season needs them all)
       const day = out[r - 1].day + (mid.get(r) % 2 ? 4 : 3);
-      if (!blocked(sat) && !avoid(day) && !night(day)) { out.push({ day, hour: 20 }); if (off.has(r)) off.add(r + 1); continue; }
-      mid.set(r + 1, mid.get(r));
+      if (out[r - 1].hour === 15 && !blocked(sat) && !avoid(day) && !night(day) && !xmas(day)) { out.push({ day, hour: 20 }); if (off.has(r)) off.add(r + 1); continue; }
+      let k = r + 1;
+      while (dense && mid.has(k)) k++;
+      mid.set(k, mid.get(r));
     }
-    while (blocked(sat) || avoid(sat)) sat += 7;
+    while (blocked(sat) || avoid(sat) || xmas(sat)) sat += 7;
     // a rest: the Saturday this round would have taken stays free
-    if (off.has(r) && r > 0) { sat += 7; while (blocked(sat) || avoid(sat)) sat += 7; }
+    if (off.has(r) && r > 0) { sat += 7; while (blocked(sat) || avoid(sat) || xmas(sat)) sat += 7; }
     out.push({ day: sat, hour: 15 });
     sat += 7;
   }
@@ -82,10 +92,10 @@ export function schedule(y, m, d, R, breaks, avoid = () => false, { mids = null,
 /** Knockout weeks after the last round: a two-legged round on the Wednesday (20:00) and the Saturday, a single match on
  * the Saturday (E: the real play-offs mostly keep this rhythm). */
 function koWeeks(last, legsList, breaks, avoid, windows = true, night = () => false) {
-  const blocked = (day) => (windows !== false && inWindow(day, windows === 'partial')) || inRanges(day, breaks) || avoid(day);
+  const blocked = (day) => (windows !== false && inWindow(day, windows === 'partial')) || inRanges(day, breaks) || avoid(day) || xmas(day);
   let sat = last + ((6 - parts(last).w + 7) % 7 || 7);
   return legsList.map((legs) => {
-    while (blocked(sat) || (legs === 2 && (avoid(sat - 3) || night(sat - 3) || sat - 3 <= last + 2))) sat += 7;
+    while (blocked(sat) || (legs === 2 && (avoid(sat - 3) || xmas(sat - 3) || night(sat - 3) || sat - 3 <= last + 2))) sat += 7;
     const out = legs === 2 ? [{ day: sat - 3, hour: 20 }, { day: sat, hour: 15 }] : [{ day: sat, hour: 15 }];
     last = sat;
     sat += 7;
@@ -212,9 +222,45 @@ export function plan(o) {
       const end0 = target ?? schedule(...at, nR, breaks, () => false, opt).at(-1).day;
       let M = opt.mids ?? (target != null ? 0 : Math.round((nR * 5) / 38)), cal = schedule(...at, nR, breaks, avoid, { ...opt, mids: M });
       while (cal.at(-1).day > end0 && M < nR / 3) cal = schedule(...at, nR, breaks, avoid, { ...opt, mids: ++M });
-      for (let k = target != null ? Math.floor((target - cal.at(-1).day) / 7) : 0; k > 0; k--) {
+      // a run past June's first call-up day (a week before it when a play-off follows: a tournament inside the season,
+      // the World Cup of January 2035; a club in Europe whose nights and cup days leave too few weeks) plays up to half
+      // its rounds midweek; a later season may open one or two weeks early; it ends by its real last day if it can, else
+      // up to two weeks late (E: Qatar 2022's leagues opened up to two weeks early, played more midweek rounds and ended
+      // one to two weeks late, before June's window, P). The first season keeps its real first day; a season played in
+      // one calendar year (the Brasileirão) is not one of these.
+      // the stages after the run (a relegation play-off, a second tier's promotion play-offs) take the days they would
+      // take after its last round, kept off the cup's own days only (as a late play-off is, below)
+      const tailOf = (L) => {
+        let x = L;
+        for (const s of stages.slice(j)) {
+          if (TABLE.has(s.kind)) break;
+          x = koWeeks(x, s.kind === 'po' ? [2] : s.legs, breaks, (day) => cupDays.includes(day), s.kind === 'po' || s.kind === 'up' ? false : s.windows ?? true, night).at(-1).at(-1).day;
+        }
+        return x - L;
+      };
+      // the latest last round that leaves the stages after it their days before June's call-up (a cup final in the
+      // way costs them a week)
+      const J = target != null && juneOf ? juneOf(parts(end0).y) : null;
+      let cap = J == null || end0 > J + 28 ? null : J - 1;
+      for (let i = 0; cap != null && i < 120 && cap + tailOf(cap) > J - 1; i++) cap--;
+      const squeeze = cap != null && cal.at(-1).day > cap;
+      if (squeeze) {
+        const e1 = Math.min(end0, cap), e2 = Math.max(e1, Math.min(cap, end0 + 14));
+        let best = cal;
+        search: for (const end of [e1, e2]) for (const early of o.yi > 0 ? [0, 7, 14] : [0]) {
+          const p0 = parts(dayOf(...at) - early);
+          for (let k = M; k <= nR / 2; k++) {
+            const t = schedule(p0.y, p0.m, p0.d, nR, breaks, avoid, { ...opt, mids: k, dense: true });
+            if (t.at(-1).day < best.at(-1).day) best = t;
+            if (t.at(-1).day <= end) { best = t; M = k; break search; }
+          }
+        }
+        cal = best;
+      }
+      // free Saturdays where the weeks allow, up to the real last day (and the day the play-offs that follow need)
+      for (let k = target != null && !squeeze ? Math.floor(((cap != null ? Math.min(target, cap) : target) - cal.at(-1).day) / 7) : 0; k > 0; k--) {
         const t = schedule(...at, nR, breaks, avoid, { ...opt, mids: M, rest: k });
-        if (t.at(-1).day <= target) { cal = t; break; }
+        if (t.at(-1).day <= (cap != null ? Math.min(target, cap) : target)) { cal = t; break; }
       }
       let k = 0;
       for (let s = i; s < j; s++) stages[s].slots = cal.slice(k, (k += R[s - i])).map(add);
@@ -223,7 +269,15 @@ export function plan(o) {
     } else {
       // a relegation play-off comes straight after the last round, as the leagues play theirs before June's
       // international window (Bundesliga 27 and 31 May 2027, P); with the leagues' real last days it fell on 19 June
-      const wk = koWeeks(last, st.kind === 'po' ? [2] : st.legs, breaks, avoid, st.kind === 'po' || st.kind === 'up' ? false : st.windows ?? true, night);
+      const legs = st.kind === 'po' ? [2] : st.legs, wins = st.kind === 'po' || st.kind === 'up' ? false : st.windows ?? true;
+      let wk = koWeeks(last, legs, breaks, avoid, wins, night);
+      // a play-off the cup's last rounds push into June's call-up days is played beside them, kept off their days only
+      // (E: few clubs in a relegation play-off are in a cup final; the Swiss and Russian ones fell in June's window)
+      const J = (st.kind === 'po' || st.kind === 'up') && juneOf ? juneOf(parts(wk.at(-1).at(-1).day).y) : null;
+      if (J != null && wk.at(-1).at(-1).day >= J) {
+        const t = koWeeks(last, legs, breaks, (day) => cupDays.includes(day), wins, night);
+        if (t.at(-1).at(-1).day < wk.at(-1).at(-1).day) wk = t;
+      }
       st.slots = wk.map((legs) => legs.map(add));
       last = wk.at(-1).at(-1).day;
       i++;
